@@ -1,0 +1,36 @@
+{
+  "name": "backcountry-maps",
+  "private": true,
+  "version": "0.2.1",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "licences": "node scripts/licences.mjs",
+    "build": "node scripts/licences.mjs && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "zones": "node scripts/snapshot.mjs",
+    "places": "node scripts/places.mjs",
+    "closures": "python scripts/closures.py",
+    "land": "node scripts/land.mjs",
+    "network": "python scripts/network.py"
+  },
+  "dependencies": {
+    "@mapbox/vector-tile": "^3.0.0",
+    "idb": "^8.0.4",
+    "maplibre-contour": "^0.2.0",
+    "maplibre-gl": "^6.23.0",
+    "pbf": "^5.2.1"
+  },
+  "devDependencies": {
+    "@maplibre/geojson-vt": "^7.1.1",
+    "@maplibre/vt-pbf": "^4.3.5",
+    "@types/geojson": "^7946.0.16",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}

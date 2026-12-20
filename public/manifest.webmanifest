@@ -1,0 +1,38 @@
+{
+ "id": "./",
+ "name": "Switchback",
+ "short_name": "Switchback",
+ "description": "Offline maps and routing for the backcountry",
+ "start_url": "./",
+ "scope": "./",
+ "display": "standalone",
+ "background_color": "#12342b",
+ "theme_color": "#12342b",
+ "categories": [
+  "navigation",
+  "travel"
+ ],
+ "icons": [
+  {
+   "src": "icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-maskable.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  },
+  {
+   "src": "icon.svg",
+   "sizes": "any",
+   "type": "image/svg+xml"
+  }
+ ]
+}
