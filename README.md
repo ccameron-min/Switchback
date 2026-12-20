@@ -36,6 +36,16 @@ On Windows, use a folder with a short path, because the Android tools fail on ve
 - The app keeps its own storage. To move routes and waypoints from the web version, use Export all there and Import GPX here. Saved map areas have to be downloaded again.
 - Uninstalling the app deletes its maps, routes and tracks, and they are not backed up.
 
+### Releases
+
+Signed copies of the Android app are on https://github.com/ccameron-min/Switchback/releases. Every release is signed with the same key, and Android refuses an update signed with any other. The key's SHA-256 fingerprint is:
+
+```
+3C:78:59:84:FA:A8:65:6A:F8:23:DB:F8:DD:B0:27:AB:3E:FD:DD:55:D1:3A:D7:25:4E:9A:B6:71:FB:BB:B3:CF
+```
+
+To make one, bump the version in `package.json` and `android/app/build.gradle`, run `./gradlew assembleRelease`, sign `app/build/outputs/apk/release/app-release-unsigned.apk` with `apksigner sign --ks KEYSTORE --ks-key-alias switchback`, and attach it to a new release. The key never goes in this repository.
+
 ## How it fits together
 
 | File | Job |
