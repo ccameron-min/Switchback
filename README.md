@@ -13,7 +13,7 @@ npm run closures -- FOLDER   # rebuild BC no-hunting and no-shooting areas from 
 npm run zones       # refresh the built-in zone boundaries from the official servers, then rebuild
 ```
 
-It is hosted at https://switchback-maps.netlify.app on Netlify's free plan, which adds a "Powered by Netlify" badge. Only the contents of `dist/` are uploaded. Phones pick up a new version the next time the app is opened online, and show an update button. Anyone with the link can open the app, and search engines are asked not to list it.
+The web version is hosted on Netlify's free plan, for development and testing. Its address is kept out of this page so that traffic stays within the plan's limits, and the plan adds a "Powered by Netlify" badge. Only the contents of `dist/` are uploaded. Phones pick up a new version the next time the app is opened online, and show an update button. Anyone with the link can open the app, and search engines are asked not to list it.
 
 Location and offline install need `https://` or `localhost`. On iPhone, the installed app keeps its own storage, so install it before saving maps.
 
