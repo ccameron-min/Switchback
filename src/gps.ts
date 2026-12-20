@@ -1,9 +1,10 @@
 import { kvGet, kvSet } from './db';
 import { dist, project } from './geo';
+import { native, onNative, parseFixes } from './native';
 import type { Cue } from './routing/router';
 
 export interface Fix { at: [number, number]; acc: number; ele?: number; speed: number; t: number }
-export interface Recording { start: number; coords: number[][]; times: number[]; distance: number }
+export interface Recording { start: number; coords: number[][]; times: number[]; distance: number; /** Android app: how far into its file of positions this has got */ from?: number }
 
 /** Progress along a route. Searches just ahead of the last position first, so loops and out-and-backs don't jump. */
 export class Follower {
@@ -33,40 +34,54 @@ export class Follower {
 
 export class Gps {
   fix: Fix | null = null; rec: Recording | null = null;
-  private watch = 0; private lock: any; private saved = 0;
-  constructor(private onFix: () => void, private onError: (m: string) => void) {
-    document.addEventListener('visibilitychange', () => { if (document.hidden) this.persist(); else if (this.rec || this.lock) this.wake(); });
+  private watch = 0; private lock: any; private saved = 0; private heard = 0;
+  /** @param busy whether positions matter while the screen is off, as when directions are spoken */
+  constructor(private onFix: () => void, private onError: (m: string) => void, private onRecording = () => {}, private busy = () => false) {
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.persist(); else if (native) this.drain(); else if (this.rec || this.lock) this.wake(); });
+    // with the screen off the Android app keeps positions in a file, so there is no need to wake the page for each one
+    onNative('fix', () => { if (!document.hidden || this.busy()) this.drain(); });
+    onNative('recording', () => { this.start(); this.onRecording(); });
+    onNative('denied', () => { if (this.rec && !this.rec.coords.length) { this.rec = null; kvSet('recording', null).catch(() => {}); } this.onError('Recording needs precise location. Allow it for Switchback in Android settings.'); });
     addEventListener('pagehide', () => this.persist());
   }
   get on() { return !!this.watch; }
-  async resume() { const r = await kvGet<Recording | null>('recording', null); if (r) { this.rec = r; this.start(); } return !!r; }
+  async resume() { const r = await kvGet<Recording | null>('recording', null); if (this.rec) return false; /* started by hand while the map was loading */ if (r) { this.rec = r; if (native) { this.drain(); this.recordNative(); } else this.start(); } return !!r; }
   start() {
     if (this.watch) return;
-    if (!navigator.geolocation) return this.onError('This browser has no location support.');
+    if (!navigator.geolocation) return this.onError('This device has no location support.');
     this.watch = navigator.geolocation.watchPosition((p) => this.take(p), (e) => {
-      this.onError(e.code === 1 ? 'Location is blocked. Allow it in your browser settings for this site.' : 'No GPS signal yet. Still trying.');
+      this.onError(e.code === 1 ? (native ? 'Location is blocked. Allow it for Switchback in Android settings.' : 'Location is blocked. Allow it in your browser settings for this site.') : 'No GPS signal yet. Still trying.');
       if (e.code === 1) this.stop();
     }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
   }
   stop() { if (this.watch) navigator.geolocation.clearWatch(this.watch); this.watch = 0; this.sleep(); }
-  async wake() { try { this.lock = await (navigator as any).wakeLock?.request('screen'); } catch { /* low battery can refuse it */ } }
-  sleep() { this.lock?.release?.(); this.lock = undefined; }
+  async wake() { if (native) return native.awake(true); try { this.lock = await (navigator as any).wakeLock?.request('screen'); } catch { /* low battery can refuse it */ } }
+  sleep() { native?.awake(false); this.lock?.release?.(); this.lock = undefined; }
   private take(p: GeolocationPosition) {
-    const c = p.coords; let speed = c.speed ?? NaN; const at: [number, number] = [c.longitude, c.latitude];
-    if (!Number.isFinite(speed)) speed = this.fix && p.timestamp > this.fix.t ? dist(this.fix.at, at) / ((p.timestamp - this.fix.t) / 1000) : 0;
-    this.fix = { at, acc: c.accuracy, ele: c.altitude ?? undefined, speed, t: p.timestamp };
-    if (this.rec && c.accuracy <= 50) {
+    if (native && this.rec && Date.now() - this.heard < 10000) return; // the recorder's own positions are better, and one source avoids zigzags
+    const c = p.coords; this.add({ at: [c.longitude, c.latitude], acc: c.accuracy, ele: c.altitude ?? undefined, speed: c.speed ?? NaN, t: p.timestamp }, !native); this.onFix();
+  }
+  /** Takes in what the Android app has recorded since last time. */
+  private drain() {
+    if (!native || !this.rec) return; let any = false;
+    for (let s; (s = native.fixes(String(this.rec.start), this.rec.from ?? 0));) { this.rec.from = (this.rec.from ?? 0) + s.length; for (const f of parseFixes(s)) { this.add(f, true); any = true; } }
+    if (any) { this.heard = Date.now(); this.onFix(); }
+  }
+  private recordNative() { native!.record(String(this.rec!.start)); }
+  private add({ at, acc, ele, speed, t }: Fix, keep: boolean) {
+    if (!Number.isFinite(speed)) speed = this.fix && t > this.fix.t ? dist(this.fix.at, at) / ((t - this.fix.t) / 1000) : 0;
+    this.fix = { at, acc, ele, speed, t };
+    if (keep && this.rec && acc <= 50) {
       const l = this.rec.coords[this.rec.coords.length - 1], d = l ? dist(l, at) : Infinity;
       // standing still, GPS wanders; ignore moves smaller than its own error
-      if (!l || d > Math.max(5, Math.min(c.accuracy * .5, 15))) {
-        this.rec.coords.push(Number.isFinite(c.altitude ?? NaN) ? [...at, c.altitude!] : at); this.rec.times.push(p.timestamp);
+      if (!l || d > Math.max(5, Math.min(acc * .5, 15))) {
+        this.rec.coords.push(Number.isFinite(ele ?? NaN) ? [...at, ele!] : at); this.rec.times.push(t);
         if (l) this.rec.distance += d;
         if (Date.now() - this.saved > 10000) this.persist();
       }
     }
-    this.onFix();
   }
   private persist() { if (this.rec) { this.saved = Date.now(); kvSet('recording', this.rec).catch(() => {}); } }
-  record() { this.rec = { start: Date.now(), coords: [], times: [], distance: 0 }; this.persist(); this.start(); this.wake(); }
-  async finish() { const r = this.rec; this.rec = null; await kvSet('recording', null); this.sleep(); return r; }
+  record() { this.rec = { start: Date.now(), coords: [], times: [], distance: 0 }; this.persist(); if (native) this.recordNative(); else { this.start(); this.wake(); } }
+  async finish() { if (native) { this.drain(); native.stop(); } const r = this.rec; this.rec = null; await kvSet('recording', null); if (!native) this.sleep(); return r; }
 }

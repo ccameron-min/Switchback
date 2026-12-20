@@ -4,3 +4,9 @@ dist/
 .env*
 .DS_Store
 .claude/
+android/.gradle/
+android/local.properties
+android/**/build/
+*.jks
+*.keystore
+*.apk

@@ -1,7 +1,7 @@
 import { installed } from './install';
 import { db, kvGet, kvSet } from './db';
 import { PROJECT, VERSION } from './project';
-import { canShareText, send } from './share';
+import { copyText, canShareText, send } from './share';
 import { btn, h } from './ui';
 
 /*
@@ -34,7 +34,7 @@ export async function feedbackDialog(toast: (t: string) => void, kind?: Kind) {
   const ready = (then: () => unknown) => () => (d.text.trim() ? then() : (fail('Write something first.'), box.focus()));
   const out = (url: string) => { if (!navigator.onLine) return fail('You are offline. Your feedback is kept here, so open this again when you have a signal.'); window.open(url, '_blank', 'noopener'); };
   const direct = !!(PROJECT.issues || PROJECT.email);
-  const copy = btn('Copy', ready(async () => { try { await navigator.clipboard.writeText(preview.textContent!); await done('Feedback copied. Paste it into a message.'); } catch { fail("The text couldn't be copied."); } }), { icon: 'saved' });
+  const copy = btn('Copy', ready(async () => { try { await copyText(preview.textContent!); await done('Feedback copied. Paste it into a message.'); } catch { fail("The text couldn't be copied."); } }), { icon: 'saved' });
   const dialog = h('dialog', { class: 'wide' }, h('form', { method: 'dialog' }, h('h2', null, 'Send feedback'), pick, box,
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.device, onchange: (e: Event) => { d.device = (e.target as HTMLInputElement).checked; show(); keep(); } }), ' Include browser and screen size, which helps with bugs'),
     h('details', null, h('summary', null, 'See exactly what is sent'), preview),

@@ -3,7 +3,7 @@ import { deleteRegion, downloadRegion, estimate, refreshConditions, type Progres
 import { bboxAreaKm2, bboxContains, dist, gainLoss, outsideText, parseCoords, type BBox, type LngLat } from './geo';
 import { Follower, Gps } from './gps';
 import { parseGpx } from './gpx';
-import { canShareFile, canShareText, gpxFile, send, waypointText } from './share';
+import { canShareFile, canShareText, copyText, gpxFile, send, waypointText } from './share';
 import { OWNERS } from './land';
 import { accuracyRing, applyLayers, CLICKABLE, createMap, DEFAULT_LAYERS, ICONS, ml, savedOverlay, setData, SLOPE_LEGEND, type Layers } from './map';
 import { PROFILES, profileById, type Options } from './routing/profiles';
@@ -25,6 +25,7 @@ import { ACTIVITIES, cleanTags, cleanType, liveFilter, matches, tagCounts, UNTAG
 import { BANS } from './closures';
 import { DOWNLOADABLE, fetchOverlay, GROUPS, loadBundled, overlayById, OVERLAYS, POI_KINDS, REC_ICONS, type Info } from './sources';
 import { ago, ask, btn, dur, elevationChart, h, icon, iconBtn, km, mb, mtr, segmented, toast, toggle } from './ui';
+import { base64, native, onNative } from './native';
 import { installCard, installHint, startInstall, updateCard } from './install';
 import './style.css'; // last, so it wins over the map library's own styles
 
@@ -305,7 +306,7 @@ function docRow(d: Doc) {
   const book = S.books.get(d.id), pdf = /\.pdf$/.test(d.url), old = d.until && Date.parse(`${d.until}T23:59`) < Date.now();
   const file = h('input', { type: 'file', accept: '.pdf,application/pdf', hidden: true, onchange: async (e: Event) => { const f = (e.target as HTMLInputElement).files?.[0]; if (!f) return; try { await keepBook(d, f); S.books = await loadBooks(); toast('Saved. It opens with no signal.'); render(); } catch (err) { toast((err as Error).message); } } });
   return h('li', null, ext(d.url, d.title), d.about && h('small', null, d.about), old && h('p', { class: 'err' }, icon('warn'), 'This edition has expired. Look for the new one.'),
-    book ? h('div', { class: 'row' }, btn('Open offline copy', () => { const u = URL.createObjectURL(book.file); window.open(u, '_blank'); setTimeout(() => URL.revokeObjectURL(u), 60000); }), iconBtn(`Delete offline copy of ${d.title}`, 'trash', async () => { if (await ask(`Delete the offline copy of ${d.title}?`, 'Delete')) { await dropBook(d.id); S.books = await loadBooks(); render(); } }), h('small', null, `Added ${new Date(book.saved).toLocaleDateString()}`))
+    book ? h('div', { class: 'row' }, btn('Open offline copy', async () => { if (native) { native.openFile(`${d.id}.pdf`, 'application/pdf', await base64(book.file)); return; } const u = URL.createObjectURL(book.file); window.open(u, '_blank'); setTimeout(() => URL.revokeObjectURL(u), 60000); }), iconBtn(`Delete offline copy of ${d.title}`, 'trash', async () => { if (await ask(`Delete the offline copy of ${d.title}?`, 'Delete')) { await dropBook(d.id); S.books = await loadBooks(); render(); } }), h('small', null, `Added ${new Date(book.saved).toLocaleDateString()}`))
       : pdf && h('div', { class: 'row' }, file, btn('Add downloaded PDF', () => file.click(), { icon: 'offline' })));
 }
 // Seasons and limits. Every list carries its date and a link, and says so when a copy is old.
@@ -569,23 +570,23 @@ async function removeSaved(s: Saved) { if (await ask(`Delete ${s.name}?`, 'Delet
 function showSaved(s: Saved) { if (s.kind === 'waypoint') fly(s.coords[0] as LngLat, 14); else fit(boundsOf(s.coords)); }
 const asSaved = (r: RouteResult, name: string): Saved => ({ id: uid(), kind: 'route', name, created: Date.now(), visible: true, coords: r.coords, activity: S.plan.profile, points: structuredClone(S.plan.points), ...(S.plan.loop && { loop: true }), ...savedTrip(r), stats: { distance: r.distance, gain: r.gain, loss: r.loss, time: r.time } });
 async function saveRoute() { const r = S.results[S.sel], name = await ask('Name this route', 'Save', `${profileById(S.plan.profile).name} ${new Date().toLocaleDateString()}`); if (name) { await put(asSaved(r, name)); toast('Route saved.'); } }
-function download(items: Saved[], name: string) { const f = gpxFile(items.flatMap(expandTrip), name), a = h('a', { href: URL.createObjectURL(f), download: f.name }) as HTMLAnchorElement; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
+async function download(items: Saved[], name: string) { const f = gpxFile(items.flatMap(expandTrip), name); if (native) return native.saveFile(f.name, f.type, await base64(f)); const a = h('a', { href: URL.createObjectURL(f), download: f.name }) as HTMLAnchorElement; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
 /** Offers every way this device can pass items on. Stays open if one fails, so another can be tried. */
 function share(items: Saved[], name: string) {
   const file = gpxFile(items.flatMap(expandTrip), name), one = items.length === 1 && items[0].kind === 'waypoint' ? items[0] : null, text = one && waypointText(one), err = h('p', { class: 'err', role: 'alert', hidden: true });
   const fail = (t: string) => { err.textContent = t; err.hidden = false; }, go = (label: string, ic: string, on: () => unknown, pri = false) => btn(label, on, { icon: ic, ...(pri && { class: 'pri' }) });
-  const sender = (data: ShareData, why: string) => async () => { const r = await send(data); if (r === 'sent') d.close(); else if (r === 'failed') fail(why); };
+  const sender = (data: ShareData, why: string) => async () => { const r = await send(data); if (r === 'failed') fail(why); else if (r !== 'cancelled') d.close(); };
   const timed = items.some((s) => s.times), noted = items.some((s) => s.note), extra = [timed && 'the times you were there', noted && 'your notes', items.some((s) => s.trip?.start) && 'your trip dates'].filter(Boolean).join(' and '), sendable = canShareFile(file);
   const d = h('dialog', null, h('form', { method: 'dialog' }, h('h2', null, `Share ${name}`),
     text && canShareText() && go('Send location as a message', 'export', sender({ title: name, text }, "This browser couldn't open the share menu. Copy the location instead."), true),
-    text && go('Copy location', 'saved', async () => { try { await navigator.clipboard.writeText(text); d.close(); toast('Location copied.'); } catch { fail("The location couldn't be copied."); } }),
+    text && go('Copy location', 'saved', async () => { try { await copyText(text); d.close(); toast('Location copied.'); } catch { fail("The location couldn't be copied."); } }),
     sendable && go('Send GPX file', 'export', sender({ files: [file], title: name }, "This browser won't send GPX files. Download it instead, then attach it to a message."), !text),
     go('Download GPX file', 'offline', () => { download(items, name); d.close(); }, !text && !sendable),
     h('p', { class: 'muted' }, `GPX files open in most mapping apps.${extra ? ` This one includes ${extra}.` : ''}${items.some((s) => s.trip) ? ' Trips are sent as one route per day, plus your camps.' : ''}`), err,
     h('div', { class: 'row end' }, btn('Cancel', () => d.close())))) as HTMLDialogElement;
   d.addEventListener('close', () => d.remove()); document.body.append(d); d.showModal();
 }
-async function importFiles(files: FileList) {
+async function importFiles(files: Iterable<File>) {
   const got: Saved[] = [];
   for (const f of files) try { got.push(...parseGpx(await f.text())); } catch (e) { toast(`${f.name}: ${(e as Error).message}`); }
   if (!got.length) return; const tx = (await db()).transaction('saved', 'readwrite'); for (const s of got) tx.store.put(s); await tx.done; await setFilter([]); await savedChanged(); fit(boundsOf(got.flatMap((s) => s.coords))); toast(`Imported ${got.length} item${got.length > 1 ? 's' : ''}.`);
@@ -707,24 +708,24 @@ document.addEventListener('pointerdown', (e) => { if (!(e.target as Element).clo
 
 // ---------- GPS ----------
 let guide: ReturnType<Follower['update']> | null = null, spoken = -1;
-const say = (t: string) => { if (S.voice && 'speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(t)); };
+const say = (t: string) => { if (!S.voice) return; if (native) native.say(t); else if ('speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(t)); };
 const gps = new Gps(() => {
-  const f = gps.fix!; setData(map, 'me', [accuracyRing(f.at, f.acc), { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: f.at } }]); if (S.track) map.easeTo({ center: f.at, zoom: Math.max(map.getZoom(), 14), duration: 500 });
-  if (gps.rec) setData(map, 'rec', gps.rec.coords.length > 1 ? [line(gps.rec.coords, {})] : []);
+  const f = gps.fix!; if (!document.hidden) { setData(map, 'me', [accuracyRing(f.at, f.acc), { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: f.at } }]); if (S.track) map.easeTo({ center: f.at, zoom: Math.max(map.getZoom(), 14), duration: 500 });
+  if (gps.rec) setData(map, 'rec', gps.rec.coords.length > 1 ? [line(gps.rec.coords, {})] : []); }
   if (S.follow) {
     guide = S.follow.update(f.at, f.acc); if (guide.changed) { say(S.follow.offRoute ? 'You are off the route.' : 'Back on route.'); if (S.follow.offRoute) navigator.vibrate?.([300, 150, 300]); }
     const n = guide.next; if (n && !S.follow.offRoute && n.dist !== spoken && n.dist - S.follow.along < Math.max(40, f.speed * 12)) { spoken = n.dist; say(n.text); }
   } drawHud();
-}, (m) => { toast(m); locateB.classList.remove('on'); });
+}, (m) => { toast(m); locateB.classList.remove('on'); drawHud(); }, () => toast('Recording. You can turn the screen off.'), () => !!S.follow);
 function locate() { S.track = !S.track || !gps.fix; locateB.classList.toggle('on', S.track); gps.start(); if (S.track && gps.fix) map.easeTo({ center: gps.fix.at, zoom: Math.max(map.getZoom(), 14) }); }
 async function toggleRec() {
-  if (!gps.rec) { gps.record(); S.track = true; locateB.classList.add('on'); toast('Recording. Keep the screen on: browsers stop GPS when the screen locks.'); return drawHud(); }
+  if (!gps.rec) { gps.record(); S.track = true; if (innerWidth < 800 && S.open) { S.open = false; render(); } /* the panel would cover the distance and time */ locateB.classList.add('on'); if (!native) toast('Recording. Keep the screen on: browsers stop GPS when the screen locks.'); return drawHud(); }
   const name = await ask('Finish this track?', 'Save track', `Track ${new Date(gps.rec.start).toLocaleDateString()}`, 'Cancel keeps recording.'); if (!name) return;
   const r = await gps.finish(); setData(map, 'rec', []); drawHud(); if (!r || r.coords.length < 2) return toast('Too short to save: no movement was recorded.');
   await put({ id: uid(), kind: 'track', name, created: r.start, visible: true, coords: r.coords, times: r.times, stats: { distance: r.distance, ...gainLoss(r.coords.map((c) => c[2] ?? NaN), 8), time: (r.times[r.times.length - 1] - r.times[0]) / 1000 } }); toast('Track saved.');
 }
 function startFollow(c: number[][], time: number, cues: RouteResult['cues'], name: string) { S.follow = new Follower(c, time, cues); S.followName = name; guide = null; spoken = -1; S.drawing = false; S.track = true; locateB.classList.add('on'); if (innerWidth < 800) S.open = false; gps.start(); gps.wake(); fit(boundsOf(c)); drawHud(); render(); }
-function stopFollow() { S.follow = null; guide = null; if (!gps.rec) gps.sleep(); drawHud(); }
+function stopFollow() { S.follow = null; guide = null; if (!gps.rec || native) gps.sleep(); drawHud(); }
 function drawHud() {
   const f = gps.fix, r = gps.rec, F = S.follow; recB.classList.toggle('on', !!r); recB.setAttribute('aria-label', r ? 'Stop recording' : 'Record a track'); hud.hidden = !r && !F; if (hud.hidden) return hud.replaceChildren();
   hud.replaceChildren(...[F && h('div', { class: F.offRoute ? 'guide off' : 'guide' }, h('div', null, h('b', null, !f ? 'Waiting for GPS…' : F.offRoute ? `Off route by ${km(F.away)}` : guide?.next ? guide.next.text : `Following ${S.followName}`), h('small', null, f && !F.offRoute && guide?.next ? `in ${km(guide.next.dist - F.along)}` : '')),
@@ -736,4 +737,15 @@ setInterval(() => { if (gps.rec) drawHud(); }, 15000);
 // ---------- start ----------
 const online = () => { net.textContent = navigator.onLine ? '' : 'Offline'; net.hidden = navigator.onLine; }; addEventListener('online', () => { online(); refreshOverlays(); }); addEventListener('offline', online); online(); render();
 map.on('load', async () => { if (innerWidth < 800) mapEl.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'); applyLayers(map, S.layers); drawSaved(); drawRegions(); tidesChanged(); await refreshOverlays(); if (S.plan.points.length) replan(); if (await gps.resume()) { toast('Recording resumed.'); drawHud(); } });
+// ---------- Android app ----------
+if (native) {
+  const open = () => { const t = native!.incoming(); if (t) importFiles([new File([t], 'That file')]); };
+  onNative('file', open); map.once('load', open);
+  onNative('saved', () => toast('File saved.')); onNative('unsaved', () => toast("The file couldn't be saved.")); onNative('noapp', () => toast('No app on this phone can open that.'));
+  onNative('back', () => {
+    const d = [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].pop(); if (d) { d.close(); return true; }
+    if (!searchOut.hidden) { searchOut.hidden = true; return true; } if (popup?.isOpen()) { popup.remove(); return true; }
+    if (S.drawing) { S.drawing = false; render(); return true; } if (S.open && innerWidth < 800) { S.open = false; render(); return true; } return false;
+  });
+}
 startInstall(() => { if (S.tab === 'offline' || S.tab === 'plan') render(); });

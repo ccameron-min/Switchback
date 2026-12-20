@@ -1,6 +1,6 @@
 # Switchback
 
-Offline-first maps and routing for backpacking, 4x4ing and travel in BC and Alberta. There is no server: everything runs in the browser, and saved areas live in the browser's own storage.
+Offline-first maps and routing for backpacking, 4x4ing and travel in BC and Alberta. There is no server: everything runs on your device, and saved areas stay there. It runs in a browser, or as an Android app that also records tracks with the screen off.
 
 ```
 npm install
@@ -16,6 +16,25 @@ npm run zones       # refresh the built-in zone boundaries from the official ser
 It is hosted at https://switchback-maps.netlify.app on Netlify's free plan, which adds a "Powered by Netlify" badge. Only the contents of `dist/` are uploaded. Phones pick up a new version the next time the app is opened online, and show an update button. Anyone with the link can open the app, and search engines are asked not to list it.
 
 Location and offline install need `https://` or `localhost`. On iPhone, the installed app keeps its own storage, so install it before saving maps.
+
+## Android app
+
+`android/` is a small Java wrapper around the same web app, with no libraries and no Google services. It needs JDK 17 and the Android SDK (platform 35):
+
+```
+npm ci
+npm run build
+cd android
+./gradlew assembleDebug     # app/build/outputs/apk/debug/app-debug.apk
+```
+
+On Windows, use a folder with a short path, because the Android tools fail on very long ones.
+
+- It works on Android 8 and later, in a phone's own Android System WebView, so keep that up to date. The map files are inside the app, which makes it about 100 MB.
+- Recording uses Android's GPS directly and writes each position to a file, so it carries on with the screen off or the app swiped away. A notification shows while it runs. It never asks for background location.
+- `src/native.ts` is the web end of the connection and `MainActivity.java` the Android end. `tests/android.test.ts` checks that they match and that the version numbers agree.
+- The app keeps its own storage. To move routes and waypoints from the web version, use Export all there and Import GPX here. Saved map areas have to be downloaded again.
+- Uninstalling the app deletes its maps, routes and tracks, and they are not backed up.
 
 ## How it fits together
 
@@ -48,6 +67,7 @@ Location and offline install need `https://` or `localhost`. On iPhone, the inst
 | `src/map.ts` | Map style, contours, slope shading |
 | `src/gps.ts` | Recording and route following |
 | `src/sw.js` | Keeps the app itself available offline. Updates only download files that changed |
+| `src/native.ts` | What the Android app adds: recording, sharing, saving files, spoken directions |
 | `src/install.ts` | Home screen install steps, offline status, update button |
 
 ### Seasons and limits
@@ -147,5 +167,5 @@ The form is in `src/feedback.ts`, opened from the Offline and Rules tabs. The ap
 - Turn restrictions are not applied, so it is not a replacement for a city driving app.
 - Straight-line segments ignore climb in their time estimate.
 - Terrain data is roughly 25 m, so slope shading misses small cliffs and rolls.
-- GPS recording stops when the phone screen locks. Fixing that needs the native wrapper.
+- In a browser, GPS recording stops when the phone screen locks. The Android app keeps going, though some phones' battery savers may stop it unless Switchback is set to unrestricted.
 

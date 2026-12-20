@@ -41,7 +41,7 @@ dialog { border: 0; border-radius: 16px; background: var(--card); color: var(--i
   nav { top: auto; right: 0; width: auto; flex-direction: row; padding: 5px 8px calc(5px + var(--safe)); } nav button { flex: 1; padding: 7px 2px; }
   .panel { left: 0; right: 0; width: auto; top: 52%; bottom: calc(62px + var(--safe)); padding: 6px 16px 20px; border: 0; border-radius: 16px 16px 0 0; box-shadow: var(--shadow); } .panel .grab { display: grid; place-items: center; border: 0; background: none; margin: 0 auto; width: 64px; min-height: 30px; padding: 0; color: var(--mute); }
   .search { left: 12px; right: 12px; width: auto; top: calc(10px + env(safe-area-inset-top, 0px)); } .maplibregl-ctrl-top-right { top: 62px; } #map .maplibregl-ctrl-zoom-in, #map .maplibregl-ctrl-zoom-out { display: none; } .fabs { top: 118px; } .maplibregl-ctrl-bottom-right { bottom: calc(64px + var(--safe)); } body:not(.closed) .maplibregl-ctrl-bottom-right { bottom: 48%; }
-  .cross { left: 14px; right: 66px; top: 74px; bottom: calc(48% + 34px); } .hud { left: 10px; right: 10px; width: auto; min-width: 0; bottom: calc(94px + var(--safe)); } body:not(.closed) .hud { display: none; } .toast { bottom: calc(84px + var(--safe)); }
+  .cross { left: 14px; right: 66px; top: 74px; bottom: calc(48% + 34px); } .hud { left: 10px; right: 10px; width: auto; min-width: 0; bottom: calc(94px + var(--safe)); } body:not(.closed) .hud { display: none; } body.closed:has(.hud:not([hidden])) .maplibregl-ctrl-scale { display: none; } .toast { bottom: calc(84px + var(--safe)); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 

@@ -1,0 +1,35 @@
+plugins { id 'com.android.application' }
+
+def web = layout.buildDirectory.dir('web')
+
+android {
+    namespace 'io.github.ccameron_min.switchback'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.github.ccameron_min.switchback'
+        minSdk 26
+        targetSdk 35
+        // keep in step with package.json (tests/android.test.ts checks): the code is major * 10000 + minor * 100 + patch
+        versionCode 300
+        versionName '0.3.0'
+    }
+    buildTypes { debug { applicationIdSuffix '.debug' } }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.assets.srcDirs = [web]
+    dependenciesInfo { // a block only Google can read, which F-Droid refuses
+        includeInApk false
+        includeInBundle false
+    }
+}
+
+/** The web app, built first with `npm run build` in the main folder. The files for web hosts and browsers aren't needed here. */
+tasks.register('webFiles', Sync) {
+    def dist = rootProject.file('../dist')
+    doFirst { if (!new File(dist, 'index.html').exists()) throw new GradleException('Run "npm ci" and "npm run build" in the main folder first.') }
+    from(dist) { exclude 'sw.js', '_*', 'manifest.webmanifest', 'apple-touch-icon.png', 'icon-maskable.png', 'icon-512.png', '**/*.map' }
+    into web.map { it.dir('www') }
+}
+preBuild.dependsOn 'webFiles'
