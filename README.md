@@ -4,7 +4,7 @@ Offline-first maps and routing for backpacking, 4x4ing and travel in BC and Albe
 
 - **Try it in a browser:** https://ccameron-min.github.io/Switchback/
 - **Get the Android app:** https://github.com/ccameron-min/Switchback/releases/latest
-- **Report a problem or suggest something:** https://github.com/ccameron-min/Switchback/issues
+- **Report a problem or suggest something:** [private form, no account needed](https://docs.google.com/forms/d/e/1FAIpQLSfeQf6ne991Eo81L4GcEsa4fBq-Fiv489RKhSbj4S4sack06g/viewform), or [public GitHub issues](https://github.com/ccameron-min/Switchback/issues)
 
 ```
 npm install
@@ -167,7 +167,7 @@ The code is free software under the GNU General Public License, version 3 or lat
 
 ## Feedback
 
-The form is in `src/feedback.ts`, opened from the Offline and Rules tabs. The app sends nothing by itself and never adds a location. Reports open as a new issue at https://github.com/ccameron-min/Switchback/issues, already filled in, and people without a GitHub account can use the share menu or copy the text. The addresses are in `src/project.ts`.
+The form is in `src/feedback.ts`, opened from the Offline and Rules tabs. The app sends nothing by itself and never adds a location. **Open the feedback form** opens a [private form](https://docs.google.com/forms/d/e/1FAIpQLSfeQf6ne991Eo81L4GcEsa4fBq-Fiv489RKhSbj4S4sack06g/viewform) with the text filled in. It needs no account. The form is hosted by Google, which gets the text in the link when the page opens; the report reaches the project once the person presses Submit. Reports can also go to https://github.com/ccameron-min/Switchback/issues, which is public and needs a GitHub account, or through the share menu. The addresses are in `src/project.ts`.
 
 ## Known limits
 

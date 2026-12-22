@@ -20,6 +20,9 @@ const deviceInfo = () => [`Browser: ${navigator.userAgent}`, `Screen: ${innerWid
 export const report = (d: Draft, info: string[] = deviceInfo()) => [d.text.trim(), '', `App version: ${VERSION}${__TRIAL__ ? ' (browser trial)' : ''}`, ...(d.device ? info : [])].join('\n');
 export const subject = (d: Draft) => { const first = d.text.trim().split('\n')[0]; return `${KINDS[d.kind][1]}: ${first.length > 70 ? `${first.slice(0, 69)}…` : first}`; };
 export const issueUrl = (page: string, d: Draft, info?: string[]) => `${page}?title=${encodeURIComponent(subject(d))}&body=${encodeURIComponent(report(d, info))}`;
+/** Google Forms refuses much longer links. */
+const LONGEST = 8000;
+export const formUrl = (link: string, text: string) => link.replace('{report}', () => encodeURIComponent(text));
 export const mailUrl = (to: string, d: Draft, info?: string[]) => `mailto:${to}?subject=${encodeURIComponent(`Switchback ${subject(d)}`)}&body=${encodeURIComponent(report(d, info))}`;
 
 export async function feedbackDialog(toast: (t: string) => void, kind?: Kind) {
@@ -33,15 +36,16 @@ export async function feedbackDialog(toast: (t: string) => void, kind?: Kind) {
   /** The draft is kept when another app takes over, because there is no telling whether it was sent. */
   const ready = (then: () => unknown) => () => (d.text.trim() ? then() : (fail('Write something first.'), box.focus()));
   const out = (url: string) => { if (!navigator.onLine) return fail('You are offline. Your feedback is kept here, so open this again when you have a signal.'); window.open(url, '_blank', 'noopener'); };
-  const direct = !!(PROJECT.issues || PROJECT.email);
+  const direct = !!(PROJECT.form || PROJECT.issues || PROJECT.email), main = (is: boolean) => (is ? { class: 'pri' } : {});
   const copy = btn('Copy', ready(async () => { try { await copyText(preview.textContent!); await done('Feedback copied. Paste it into a message.'); } catch { fail("The text couldn't be copied."); } }), { icon: 'saved' });
   const dialog = h('dialog', { class: 'wide' }, h('form', { method: 'dialog' }, h('h2', null, 'Send feedback'), pick, box,
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.device, onchange: (e: Event) => { d.device = (e.target as HTMLInputElement).checked; show(); keep(); } }), ' Include browser and screen size, which helps with bugs'),
     h('details', null, h('summary', null, 'See exactly what is sent'), preview),
-    h('p', { class: 'muted' }, 'Your location, routes and waypoints are never added.', PROJECT.issues && ' Reports on the issue page are public.', !direct && ' There is no public issue page yet, so send this to whoever shared the app with you.'), err,
-    PROJECT.issues && btn('Open on the issue page', ready(() => out(issueUrl(PROJECT.issues, d))), { class: 'pri', icon: 'export' }),
-    PROJECT.email && btn('Send by email', ready(() => { location.href = mailUrl(PROJECT.email, d); }), { icon: 'export', ...(!PROJECT.issues && { class: 'pri' }) }),
-    canShareText() && btn('Send as a message', ready(async () => { const r = await send({ title: subject(d), text: preview.textContent! }); if (r === 'sent') await done('Thanks for the feedback.'); else if (r === 'failed') fail("This browser couldn't open the share menu. Copy the text instead."); }), { icon: 'export', ...(!direct && { class: 'pri' }) }),
+    h('p', { class: 'muted' }, 'Your location, routes and waypoints are never added.', PROJECT.form && ` The feedback form is private and needs no account. It opens on ${new URL(PROJECT.form).hostname} with your text filled in, so check it and press Submit there.`, PROJECT.issues && (PROJECT.form ? ' GitHub posts are public and need a free account.' : ' Reports on the issue page are public.'), !direct && ' There is no public issue page yet, so send this to whoever shared the app with you.'), err,
+    PROJECT.form && btn('Open the feedback form', ready(() => { const u = formUrl(PROJECT.form, preview.textContent!); if (u.length > LONGEST) fail('That is too long to fill in the form. Shorten it, or send it in two parts.'); else out(u); }), { class: 'pri', icon: 'export' }),
+    PROJECT.issues && btn(PROJECT.form ? 'Post on GitHub instead' : 'Open on the issue page', ready(() => out(issueUrl(PROJECT.issues, d))), { icon: 'export', ...main(!PROJECT.form) }),
+    PROJECT.email && btn('Send by email', ready(() => { location.href = mailUrl(PROJECT.email, d); }), { icon: 'export', ...main(!PROJECT.form && !PROJECT.issues) }),
+    canShareText() && btn('Send as a message', ready(async () => { const r = await send({ title: subject(d), text: preview.textContent! }); if (r === 'sent') await done('Thanks for the feedback.'); else if (r === 'failed') fail("This browser couldn't open the share menu. Copy the text instead."); }), { icon: 'export', ...main(!direct) }),
     copy, h('div', { class: 'row end' }, btn('Close', () => dialog.close())))) as HTMLDialogElement;
   dialog.addEventListener('close', () => dialog.remove()); show(); document.body.append(dialog); dialog.showModal(); box.focus();
 }
