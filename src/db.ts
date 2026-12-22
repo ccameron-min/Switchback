@@ -13,7 +13,8 @@ export interface Region {
 export interface Saved {
   id: string; kind: 'waypoint' | 'track' | 'route'; name: string; created: number; visible: boolean;
   coords: number[][]; times?: number[]; note?: string; /** routing profile of a route */ activity?: string;
-  /** waypoints only: a key of WP_TYPES, and keys of ACTIVITIES */ type?: string; tags?: string[];
+  /** waypoints only: a key of WP_TYPES, and keys of ACTIVITIES */ type?: string; tags?: string[]; /** see photos.ts */ photos?: string[];
+  /** last edit, so a restored backup never replaces something newer */ updated?: number;
   stats?: { distance: number; gain: number; loss: number; time: number };
   points?: RoutePoint[]; loop?: boolean; trip?: SavedTrip;
 }

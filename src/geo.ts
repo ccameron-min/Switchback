@@ -18,6 +18,15 @@ export function bearing(a: ArrayLike<number>, b: ArrayLike<number>): number {
 }
 
 /** Closest point on segment ab to p (local planar approximation). */
+/** The point this many metres away in a direction, in degrees from north. */
+export function destination([lon, lat]: LngLat, deg: number, m: number): LngLat {
+  const r = Math.PI / 180, d = m / 6371008.8, b = deg * r, p = lat * r, q = Math.asin(Math.sin(p) * Math.cos(d) + Math.cos(p) * Math.sin(d) * Math.cos(b));
+  return [lon + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(p), Math.cos(d) - Math.sin(p) * Math.sin(q)) / r, q / r];
+}
+/** Square metres inside a ring of points, on a sphere. */
+export function ringArea(c: ArrayLike<number>[]): number {
+  const r = Math.PI / 180; let a = 0; for (let i = 0; i < c.length; i++) { const p = c[i], q = c[(i + 1) % c.length]; a += (q[0] - p[0]) * r * (2 + Math.sin(p[1] * r) + Math.sin(q[1] * r)); } return Math.abs((a * 6371008.8 ** 2) / 2);
+}
 export function project(p: ArrayLike<number>, a: ArrayLike<number>, b: ArrayLike<number>) {
   const k = Math.cos(p[1] * RAD);
   const bx = (b[0] - a[0]) * k, by = b[1] - a[1], px = (p[0] - a[0]) * k, py = p[1] - a[1];

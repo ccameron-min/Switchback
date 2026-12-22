@@ -1,11 +1,11 @@
 import { db, kvGet, kvSet, uid, type Region, type Saved } from './db';
 import { deleteRegion, downloadRegion, estimate, refreshConditions, type Progress } from './download';
-import { bboxAreaKm2, bboxContains, dist, gainLoss, outsideText, parseCoords, type BBox, type LngLat } from './geo';
+import { bboxAreaKm2, bboxContains, dist, gainLoss, lineLength, outsideText, ringArea, parseCoords, type BBox, type LngLat } from './geo';
 import { Follower, Gps } from './gps';
 import { parseGpx } from './gpx';
 import { canShareFile, canShareText, copyText, gpxFile, send, waypointText } from './share';
 import { OWNERS } from './land';
-import { accuracyRing, applyLayers, CLICKABLE, createMap, DEFAULT_LAYERS, ICONS, ml, savedOverlay, setData, SLOPE_LEGEND, type Layers } from './map';
+import { accuracyRing, applyLayers, applyTheme, CLICKABLE, createMap, DEFAULT_LAYERS, ICONS, MINOR, ml, savedOverlay, setData, SLOPE_LEGEND, type Layers, type Theme } from './map';
 import { PROFILES, profileById, type Options } from './routing/profiles';
 import type { RoutePoint, RouteResult } from './routing/router';
 import { call } from './rpc';
@@ -24,9 +24,14 @@ import { MARGIN, crossingsOn, passTimes, tidalCrossings, tidalText, type Crossin
 import { ACTIVITIES, cleanTags, cleanType, liveFilter, matches, tagCounts, UNTAGGED, WP_TYPES } from './waypoints';
 import { BANS } from './closures';
 import { DOWNLOADABLE, fetchOverlay, GROUPS, loadBundled, overlayById, OVERLAYS, POI_KINDS, REC_ICONS, type Info } from './sources';
-import { ago, ask, btn, dur, elevationChart, h, icon, iconBtn, km, mb, mtr, segmented, toast, toggle } from './ui';
-import { base64, native, onNative } from './native';
-import { installCard, installHint, startInstall, updateCard } from './install';
+import { ago, area, ask, btn, dur, elevationChart, h, icon, iconBtn, km, mb, miniProfile, mtr, segmented, shapeThumb, toast, toggle } from './ui';
+import { MODES, modeOf, withMode, type Mode } from './modes';
+import { ahead, compass, cone, fetchWind, windAt, type Wind } from './wind';
+import { dropUnused, getPhoto, keepPhoto, MAX_PHOTOS, photoImg, readPhoto, type Photo } from './photos';
+import { merge, pack, unpack, type Backup } from './backup';
+import { TRIAL, trialBar } from './trial';
+import { base64, native, onNative, saveBlob, unbase64 } from './native';
+import { installCard, installed, installHint, startInstall, updateCard } from './install';
 import './style.css'; // last, so it wins over the map library's own styles
 
 type Tab = 'plan' | 'layers' | 'rules' | 'offline' | 'saved';
@@ -35,7 +40,12 @@ interface Plan { profile: string; opts: Options; points: RoutePoint[]; loop: boo
 type DayTides = { name: string; away: number; list: Tide[]; err?: string } | null;
 /** When a beach section can be crossed on a given day. `times` is missing where no limit is published. */
 type Beach = { c: Crossing; /** seconds of walking before it, and along it */ after: number; cross: number; times?: [number, number][]; lows?: number[]; err?: string };
+/** What the map is measuring or showing wind for. One at a time, in a bar over the map. */
+type Tool = { kind: 'measure'; pts: LngLat[] } | { kind: 'wind'; at: LngLat; i: number; wind?: Wind; err?: string };
+type Size = 'peek' | 'half' | 'full'; type Look = 'auto' | Theme;
+const phone = () => innerWidth < 800;
 const S = {
+  /** how much of a phone's screen the panel takes */ size: 'peek' as Size, look: await kvGet<Look>('look', 'auto'), tool: null as Tool | null, /** recording numbers fill the screen */ big: false, backedUp: await kvGet('backedUp', 0),
   tab: 'plan' as Tab, open: true, drawing: false, straight: false, sel: 0, results: [] as RouteResult[], /** the points the results were worked out from */ routed: [] as RoutePoint[], error: '', missing: false, busy: false, picking: false,
   plan: await kvGet<Plan>('plan', { profile: 'hike', opts: { difficulty: 2, avoidFerries: false, avoidHighways: false }, points: [], loop: false }),
   layers: { ...DEFAULT_LAYERS, ...(await kvGet<Partial<Layers>>('layers', {})) } as Layers,
@@ -54,7 +64,7 @@ if (!(await kvGet('abLandGone', false))) { // the old Alberta ownership map is g
   for (const r of await d.getAll('regions')) if (r.layers.includes('ab_land')) await d.put('regions', { ...r, layers: was(r.layers) });
   await d.delete('tiles', range); await d.delete('browse', range); await kvSet('abLandGone', true); S.regions = await d.getAll('regions');
 }
-const openGroups = new Set<string>(['Land ownership']);
+const openGroups = new Set<string>();
 const view = await kvGet('view', { center: [-123.02, 49.98] as LngLat, zoom: 9.500 });
 
 // ---------- layout ----------
@@ -62,20 +72,49 @@ const app = document.getElementById('app')!, mapEl = h('div', { id: 'map', role:
 const searchIn = h('input', { type: 'search', placeholder: 'Search places, trails or coordinates', 'aria-label': 'Search', enterkeyhint: 'search' }) as HTMLInputElement, searchOut = h('div', { class: 'results', hidden: true });
 const net = h('span', { class: 'net' });
 const TABS: [Tab, string, string][] = [['plan', 'Plan', 'plan'], ['layers', 'Layers', 'layers'], ['rules', 'Rules', 'rules'], ['offline', 'Offline', 'offline'], ['saved', 'Saved', 'saved']];
-const nav = h('nav', { 'aria-label': 'Main' }, TABS.map(([id, name, ic]) => h('button', { type: 'button', 'data-tab': id, onclick: () => { S.open = S.tab !== id || !S.open; S.tab = id; if (id === 'rules' && S.open) checkRules(); render(); } }, icon(ic), name)));
-const locateB = iconBtn('Show my location', 'locate', () => locate(), { class: 'fab' }), recB = iconBtn('Record a track', 'rec', () => toggleRec(), { class: 'fab rec' });
-app.append(mapEl, h('header', { class: 'search' }, icon('search'), searchIn, net, searchOut), panel, nav, h('div', { class: 'fabs' }, locateB, recB), hud);
+const nav = h('nav', { 'aria-label': 'Main' }, TABS.map(([id, name, ic]) => h('button', { type: 'button', 'data-tab': id, onclick: () => { if (S.big) { S.big = false; drawHud(); } const here = S.tab === id && S.open; if (here && !phone()) S.open = false; else openTab(id, here && S.size !== 'peek' ? 'peek' : 'half'); if (id === 'rules' && !here) checkRules(); render(); } }, icon(ic), name)));
+const locateB = iconBtn('Show my location', 'locate', () => locate(), { class: 'fab' }), recB = iconBtn('Record a track', 'rec', () => toggleRec(), { class: 'fab rec' }), rulerB = iconBtn('Measure distance and area', 'ruler', () => setTool(S.tool?.kind === 'measure' ? null : { kind: 'measure', pts: [] }), { class: 'fab' });
+const toolBar = h('div', { class: 'hud tool', hidden: true, role: 'region', 'aria-label': 'Map tool' });
+app.append(mapEl, h('header', { class: 'search' }, icon('search'), searchIn, net, searchOut), panel, nav, h('div', { class: 'fabs' }, locateB, recB, rulerB), hud, toolBar);
 const map = createMap(mapEl, view);
 (window as any).__map = map;
 const drawn = h('div', { class: 'cross', hidden: true }, h('span', null, 'Area to save')); mapEl.append(drawn);
 
+// ---------- day, night and sunlight ----------
+const darkMode = matchMedia('(prefers-color-scheme: dark)'), theme = (): Theme => (S.look === 'auto' ? (darkMode.matches ? 'night' : 'day') : S.look);
+function drawTheme() { document.documentElement.dataset.theme = theme(); applyTheme(map, theme()); }
+function setLook(l: Look) { S.look = l; kvSet('look', l); drawTheme(); drawHud(); render(); }
+darkMode.addEventListener('change', drawTheme); document.documentElement.dataset.theme = theme();
+
 // ---------- panel ----------
+const SIZES: Size[] = ['peek', 'half', 'full'], PEEK = 148, NAV = 62;
+function openTab(t: Tab, size: Size = 'half') { S.tab = t; S.open = true; S.size = size; }
+const sheetPx = (s: Size) => (s === 'peek' ? PEEK : s === 'half' ? innerHeight * .44 : innerHeight - NAV - 72 - (document.querySelector<HTMLElement>('.trial')?.offsetHeight ?? 0));
+/** How much of the bottom of the map is covered on a phone. A full panel counts as half, because the map can't be seen at all then. */
+const covered = () => (phone() ? NAV + (S.open ? sheetPx(S.size === 'full' ? 'half' : S.size) : 0) : 0);
+const setSize = (s: Size | null) => { if (s) S.size = s; else S.open = false; render(); };
+let dragged = 0;
+/** The handle on top of the panel: drag it, tap it, or use the arrow keys. */
+function grabber() {
+  const step = (d: number) => { const i = SIZES.indexOf(S.size) + d; if (i < 3) setSize(SIZES[i] ?? null); panel.querySelector<HTMLElement>('.grab')?.focus(); };
+  return h('button', { type: 'button', class: 'grab', 'aria-label': `Panel size: ${{ peek: 'small', half: 'half', full: 'full' }[S.size]}. Use the up and down keys to change it.`, onclick: () => { if (performance.now() - dragged > 300) setSize(S.size === 'half' ? 'peek' : 'half'); },
+    onkeydown: (e: KeyboardEvent) => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); step(e.key === 'ArrowUp' ? 1 : -1); } },
+    onpointerdown: (e: PointerEvent) => {
+      const y0 = e.clientY, h0 = panel.offsetHeight; let now = h0, last = { y: y0, t: e.timeStamp }, speed = 0, moved = false;
+      const move = (m: PointerEvent) => { if (m.pointerId !== e.pointerId) return; if (!moved && Math.abs(m.clientY - y0) < 6) return; moved = true; now = Math.max(40, Math.min(sheetPx('full'), h0 + y0 - m.clientY)); speed = (last.y - m.clientY) / Math.max(1, m.timeStamp - last.t); last = { y: m.clientY, t: m.timeStamp }; panel.classList.add('dragging'); panel.style.height = `${now}px`; };
+      const end = (m: PointerEvent) => {
+        if (m.pointerId !== e.pointerId) return; removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); panel.classList.remove('dragging'); panel.style.height = ''; if (!moved) return; dragged = performance.now();
+        const aim = now + Math.max(-130, Math.min(130, speed * 180)); if (aim < PEEK * .6) return setSize(null); setSize(SIZES.reduce((a, b) => (Math.abs(sheetPx(b) - aim) < Math.abs(sheetPx(a) - aim) ? b : a)));
+      };
+      addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+    } }, h('i', null));
+}
 function render() {
-  document.body.dataset.tab = S.tab; document.body.classList.toggle('closed', !S.open);
+  document.body.dataset.tab = S.tab; document.body.dataset.size = S.open ? S.size : 'none'; document.body.classList.toggle('closed', !S.open);
   nav.querySelectorAll<HTMLElement>('button').forEach((b) => b.setAttribute('aria-current', String(b.dataset.tab === S.tab && S.open)));
   drawn.hidden = !(S.tab === 'offline' && S.open && !S.dl); drawRulesPin();
   const top = panel.scrollTop, same = panel.dataset.tab === S.tab;
-  panel.replaceChildren(h('button', { type: 'button', class: 'grab', 'aria-label': 'Close panel', onclick: () => { S.open = false; render(); } }, icon('down')), ...{ plan: planTab, layers: layersTab, rules: rulesTab, offline: offlineTab, saved: savedTab }[S.tab]().filter((x): x is HTMLElement => !!x));
+  panel.replaceChildren(grabber(), ...{ plan: planTab, layers: layersTab, rules: rulesTab, offline: offlineTab, saved: savedTab }[S.tab]().filter((x): x is HTMLElement => !!x));
   const row = panel.querySelector('.topics fieldset'), cur = row?.querySelector<HTMLElement>('[aria-pressed=true]'); if (row && cur) row.scrollLeft = cur.offsetLeft - (row.clientWidth - cur.offsetWidth) / 2;
   panel.dataset.tab = S.tab; if (same) panel.scrollTop = top;
   mapEl.classList.toggle('drawing', S.drawing);
@@ -87,21 +126,25 @@ function planTab(): Parts {
   const pickList = h('div', { class: 'acts', hidden: !S.picking }, [...new Set(PROFILES.map((x) => x.group))].map((g) => h('fieldset', null, h('legend', null, g),
     PROFILES.filter((x) => x.group === g).map((x) => h('button', { type: 'button', 'aria-pressed': String(x === p), onclick: () => { S.picking = false; set({ profile: x.id, ...(S.plan.trip && x.kind !== p.kind && { trip: { ...S.plan.trip, by: tripDefaults(x.kind).by, max: tripDefaults(x.kind).max } }) }); } }, x.name)))));
   return [
-    updateCard(!!gps.rec || !!S.dl), !n && !S.drawing && installHint(() => { S.tab = 'offline'; S.open = true; render(); }),
+    r && !S.drawing && routeSummary(r),
+    h('div', { class: 'row' },
+      btn(S.drawing ? 'Done' : n ? 'Add points' : 'Plan a route', () => { S.drawing = !S.drawing; if (S.drawing) setTool(null); S.size = S.drawing ? 'peek' : S.results.length ? 'half' : S.size; render(); if (S.drawing) toast('Tap the map to add points. Drag a point to move it, or tap it for options.'); }, { class: S.drawing || !n ? 'pri' : '', icon: S.drawing ? 'saved' : 'plan' }),
+      n > 0 && iconBtn('Undo last point', 'undo', () => set({ points: S.plan.points.slice(0, -1) })), n > 1 && iconBtn('Reverse route', 'swap', () => set({ points: reversed(S.plan.points) })), n > 0 && iconBtn('Clear route', 'trash', () => { S.drawing = false; set({ points: [], loop: false }); })),
+    r && S.drawing && h('p', { class: 'brief', role: 'status' }, `${km(r.distance)} · ${dur(r.time)} · ${mtr(r.gain)} climb`),
+    S.error ? h('p', { class: 'err', role: 'alert' }, icon('warn'), S.error) : null,
+    S.missing && (S.dl ? h('p', { class: 'muted', role: 'status' }, `Saving ${S.dl.name}. If it covers these points, your route appears when it finishes.`) : btn('Download this area', frameRoute, { icon: 'offline', class: 'pri' })),
+    S.busy && !r && h('p', { class: 'muted' }, 'Working out the route…'),
+    r && routeCard(r),
     h('button', { type: 'button', class: 'act', 'aria-expanded': String(S.picking), onclick: () => { S.picking = !S.picking; render(); } }, h('span', null, h('small', null, 'Activity'), h('b', null, p.name)), icon('down')), pickList,
     p.levels && h('div', null, h('h3', null, 'Hardest terrain allowed'), segmented('Hardest terrain allowed', p.levels.map((l, i) => [i + 1, l] as [number, string]), S.plan.opts.difficulty, (v) => set({ opts: { ...S.plan.opts, difficulty: v as 1 } }))),
-    h('div', { class: 'row' },
-      btn(S.drawing ? 'Done adding points' : n ? 'Add more points' : 'Plan a route', () => { S.drawing = !S.drawing; if (S.drawing && innerWidth < 800) S.open = false; render(); if (S.drawing) toast('Tap the map to add points. Drag a point to move it, or tap it for options.'); }, { class: S.drawing ? 'pri on' : 'pri', icon: 'plan' }),
-      n > 0 && iconBtn('Undo last point', 'undo', () => set({ points: S.plan.points.slice(0, -1) })), n > 1 && iconBtn('Reverse route', 'swap', () => set({ points: reversed(S.plan.points) })), n > 0 && iconBtn('Clear route', 'trash', () => { S.drawing = false; set({ points: [], loop: false }); })),
     (S.drawing || n > 0) && segmented('Next segment', [['net', 'Follow trails'], ['line', 'Straight line']], S.straight ? 'line' : 'net', (v) => { S.straight = v === 'line'; render(); }),
     !n && !S.drawing && h('p', { class: 'muted' }, 'Tap Plan a route, then tap the map. Anywhere in BC and Alberta works while you are online. Save an area or a whole region in the Offline tab to plan routes with no signal.'),
     n > 1 && h('div', null, toggle('Loop back to start', 'Prefers a different way home', S.plan.loop, (v) => set({ loop: v })),
       (p.kind === 'motor' || p.kind === 'bike' || p.kind === 'foot') && toggle('Avoid highways', null, S.plan.opts.avoidHighways, (v) => set({ opts: { ...S.plan.opts, avoidHighways: v } })), toggle('Avoid ferries', null, S.plan.opts.avoidFerries, (v) => set({ opts: { ...S.plan.opts, avoidFerries: v } }))),
-    S.error ? h('p', { class: 'err', role: 'alert' }, icon('warn'), S.error) : null,
-    S.missing && (S.dl ? h('p', { class: 'muted', role: 'status' }, `Saving ${S.dl.name}. If it covers these points, your route appears when it finishes.`) : btn('Download this area', frameRoute, { icon: 'offline', class: 'pri' })),
-    S.busy && !r && h('p', { class: 'muted' }, 'Working out the route…'),
     r && tripSection(r),
-    r && routeCard(r),
+    r && h('details', { class: 'card' }, h('summary', null, `Directions (${r.cues.length})`), h('ol', { class: 'cues' }, r.cues.slice(0, 200).map((c) => h('li', null, h('button', { type: 'button', onclick: () => { setSize('peek'); fly(c.at, 15); } }, h('span', null, c.text), h('small', null, km(c.dist))))))),
+    r && h('p', { class: 'muted' }, 'Based on OpenStreetMap. Mapped access and difficulty can be wrong or out of date, so follow signs and closures.'),
+    updateCard(!!gps.rec || !!S.dl), !n && !S.drawing && installHint(() => { openTab('offline'); render(); }),
   ];
 }
 
@@ -139,7 +182,7 @@ async function suggestCamps() {
 /** Puts an overnight stop where the route passes closest, or turns a point that is already there into one. */
 async function campHere(at: LngLat, name?: string) {
   const r = S.results[S.sel], pts = S.plan.points, here = pts.findIndex((p, i) => i > 0 && (S.plan.loop || i < pts.length - 1) && dist(p.at, at) < 30);
-  S.plan.trip = { ...trip(), on: true }; S.tab = 'plan'; S.open = true;
+  S.plan.trip = { ...trip(), on: true }; openTab('plan');
   if (here > 0) S.plan.points = pts.map((p, i) => (i === here ? { ...p, night: true, auto: undefined, name: p.name ?? name } : p));
   else {
     let i = 0, best = Infinity; r?.coords.forEach((c, k) => { const d = dist(c, at); if (d < best) { best = d; i = k; } });
@@ -299,8 +342,8 @@ async function checkRules(at: LngLat = S.rulesAt ?? gps.fix?.at ?? visibleCentre
   loadLimits(topic, z, (l) => { if (id === rulesSeq) { S.limits = l; if (S.tab === 'rules') render(); } });
   await zonesAt(at, TOPICS.find((t) => t.id === topic)!.layers, (r) => { if (id === rulesSeq) { S.rules = { at, topic, z, ...r }; if (S.tab === 'rules') render(); } });
 }
-function openRules(at: LngLat) { S.tab = 'rules'; S.open = true; checkRules(at); }
-const visibleCentre = (): LngLat => { const wide = innerWidth >= 800, m = mapEl.getBoundingClientRect(), p = map.unproject(wide ? [(m.width + 420) / 2, m.height / 2] : [m.width / 2, m.height * .3]); return [p.lng, p.lat]; };
+function openRules(at: LngLat) { openTab('rules'); checkRules(at); }
+const visibleCentre = (): LngLat => { const wide = innerWidth >= 800, m = mapEl.getBoundingClientRect(), p = map.unproject(wide ? [(m.width + 420) / 2, m.height / 2] : [m.width / 2, (m.height - covered() + 60) / 2]); return [p.lng, p.lat]; };
 const ext = (url: string, text: string) => h('a', { href: url, target: '_blank', rel: 'noopener' }, text);
 function docRow(d: Doc) {
   const book = S.books.get(d.id), pdf = /\.pdf$/.test(d.url), old = d.until && Date.parse(`${d.until}T23:59`) < Date.now();
@@ -397,6 +440,35 @@ function abFishCard(f: AbFish, z: Where, at: LngLat) {
     h('p', null, `Each link opens the page with that water's season and limits. Any water not in the full zone list follows the ${z.fmz} default rules below.`),
     h('p', { class: 'muted' }, `Alberta's seasons and limits are only printed in its ${f.guide} guide, which can't be copied into apps without permission. Locations: Government of Alberta, Open Government Licence - Alberta.`));
 }
+/** The answer first. Closures, and anything that couldn't be checked, always show here and are never folded away. */
+const ALERT = /^(bc_noshoot|bc_noshoot_pins|bc_area|bc_evac|bc_bans|bc_parks|bc_mvp|bc_mvp_roads|ab_fire|ab_ohv|rca|sturgeon)$/, listed = (l: string[], most = 4) => (l.length > most ? `${l.slice(0, most).join(', ')} and ${l.length - most} more` : l.join(', '));
+function rulesSummary(topic: string, r: NonNullable<typeof S.rules>): HTMLElement {
+  const l = S.limits, out: HTMLElement[] = [], name = (o: { p: any; o: any }) => o.o.info(o.p).title as string;
+  const say = (label: string, text: string, kind = '') => { out.push(h('li', { class: kind }, h('small', null, label), h('b', null, text))); };
+  if (l?.missing) say('Seasons and limits', "Couldn't be loaded. Use the official rules.", 'bad');
+  if (l?.hunt) {
+    const { file, unit } = l.hunt, all = seasonsFor(file, unit), open = [...new Set(all.filter((e) => e.open).map((e) => e.s))], more = (file.changed ?? []).filter((c) => c.u.includes(unit)).length;
+    if (expired(file)) say('Seasons', `These dates ran out on ${niceDay(file.until)}. Use the official rules.`, 'bad'); else say(`In season today, ${l.hunt.mu ? `MU ${l.hunt.mu}` : `WMU ${unit}`}`, open.length ? listed(open) : 'Nothing listed', open.length ? 'good' : '');
+    if (more && !expired(file)) say('Look up in the rulebook', `${more} more ${more === 1 ? 'animal' : 'animals'} not listed here`, 'bad');
+  }
+  if (l?.salt) {
+    const z = r.z, a = l.salt, days = (Date.now() - +new Date(`${a.fetched}T00:00`)) / 864e5, fin = a.groups.filter((g) => !g.name.startsWith('Clams')).map((g) => [g.name, saltView(g, z.tidal!, z.sub).open.length] as const).filter((x) => x[1]), beach = a.beaches.find((b) => b.sub === z.sub);
+    say(`Kinds listed as open, area ${z.sub ?? z.tidal}`, fin.length ? fin.map(([n, c]) => `${n} (${c})`).join(', ') : 'None', fin.length ? 'good' : ''); if (days > 8) say('Out of date', `Checked ${niceDay(a.fetched)}. Openings change often.`, 'bad');
+    say('Clams, oysters and other shellfish', !beach ? 'No safety status here. Treat as closed.' : /^Closed/.test(beach.open) ? 'Closed because of toxins' : beach.closed.length ? 'Some beaches closed. See the details.' : 'Check the closure map before you dig', 'bad');
+  }
+  if (l?.park) { const p = l.park, md = (new Date().getMonth() + 1) * 100 + new Date().getDate(), open = (p.rows ?? []).filter((x) => x.d.some((d) => inSeason(d, md))); if (p.shut) say(`${p.name} National Park`, p.shut, 'bad'); else if (!p.rows || (p.until && expired({ until: p.until }))) say(`${p.name} National Park`, 'Ask the park for its current rules', 'bad'); else say(`Fishing today in ${p.name}`, open.length ? listed(open.map((x) => x.w), 3) : 'Nothing in season', open.length ? 'good' : ''); }
+  if (l?.fresh) { const f = l.fresh.region, keep = freshToday(f).filter((w) => w.keep.length).length, days = (Date.now() - +new Date(`${f.fetched}T00:00`)) / 864e5; say('Salmon you can keep today', keep ? `On ${keep} listed ${keep === 1 ? 'water' : 'waters'}. Find yours in the details.` : 'None listed', keep ? 'good' : ''); if (days > 8) say('Out of date', `Checked ${niceDay(f.fetched)}. Openings change often.`, 'bad'); say('Trout and other fish', 'Only in the official rules'); }
+  if (l?.ab) { const n = watersNear(l.ab, r.at).length; say('Waters nearby with their own rules', n ? `${n} within 15 km. Find yours in the details.` : `None within 15 km. ${r.z.fmz} default rules apply.`); }
+  const shut = r.hits.filter((x) => x.p._c === 1 || ALERT.test(x.o.id)), land = r.hits.find((x) => x.o.tiles || x.o.id === 'ab_area'), other = r.hits.filter((x) => /_(grazing|reserves|muni|camp_pass)$/.test(x.o.id));
+  for (const x of shut) say(x.o.name, name(x), 'bad');
+  if (TRIAL && topic === 'hunt' && r.z.bc) say('BC no-hunting and no-shooting areas', 'Not in this browser trial. Check the BC synopsis.', 'bad');
+  if (land) say('Land', name(land)); for (const x of other) say(x.o.name, name(x));
+  if (topic === 'camp') { const ids = ['bc_bans', 'ab_fire'], has = (a: { id: string }[]) => a.some((o) => ids.includes(o.id)); if (!r.hits.some((x) => ids.includes(x.o.id))) say('Campfires', has(r.pending) ? 'Checking for bans…' : has(r.unchecked) ? "Bans couldn't be checked" : 'No ban mapped here. Towns and parks can have their own.', has(r.unchecked) ? 'bad' : has(r.pending) ? '' : 'good'); }
+  return h('div', { class: 'card' }, h('ul', { class: 'answer' }, out.length ? out : h('li', null, h('b', null, r.pending.length ? 'Checking…' : 'Nothing mapped for this activity here. Other rules can still apply.'))),
+    r.pending.length > 0 && h('p', { class: 'muted', role: 'status' }, `Still checking: ${r.pending.map((o) => o.name).join(', ')}`),
+    r.unchecked.length > 0 && h('p', { class: 'err' }, icon('warn'), h('span', null, `Couldn't check: ${r.unchecked.map((o) => o.name).join(', ')}. Save or refresh this area while online to use them offline.`)),
+    h('small', null, `At ${r.at[1].toFixed(4)}, ${r.at[0].toFixed(4)}`));
+}
 const limitsPart = (z: Where) => { const l = S.limits; return !l ? false : l.park ? parkCard(l.park) : l.fresh ? freshCard(l.fresh) : l.ab ? abFishCard(l.ab, z, S.rulesAt!) : l.missing === 'fish' ? h('p', { class: 'err' }, icon('warn'), h('span', null, "The fishing limits couldn't be loaded. Use the official rules below.")) : l.salt ? saltCard(l.salt, z) : l.hunt ? huntCard(l.hunt) : h('p', { class: 'err' }, icon('warn'), h('span', null, l.missing === 'salt' ? "This area's limits couldn't be loaded. Connect and try again, or use the official page below." : "The seasons couldn't be loaded. Use the official rules below.")); };
 function rulesTab(): Parts {
   const t = TOPICS.find((x) => x.id === S.topic)!, r = S.rules?.topic === t.id ? S.rules : null, shown = t.layers.every((l) => S.layers.overlays.includes(l));
@@ -404,17 +476,16 @@ function rulesTab(): Parts {
   return [
     h('h2', null, 'Rules here'), h('p', { class: 'muted' }, 'Tap the map to check a spot.'),
     h('div', { class: 'acts topics' }, h('fieldset', null, h('legend', null, 'Activity'), TOPICS.map((x) => h('button', { type: 'button', 'aria-pressed': String(x === t), onclick: () => { S.topic = x.id; kvSet('topic', x.id); checkRules(); } }, x.name)))),
-    toggle('Show these zones on the map', null, shown, showZones),
-    r && limitsPart(r.z),
-    !r ? h('p', { class: 'muted', role: 'status' }, 'Checking this spot…') : h('div', { class: 'card' },
-      h('h3', null, `At ${r.at[1].toFixed(4)}, ${r.at[0].toFixed(4)}`),
+    !r ? h('p', { class: 'muted', role: 'status' }, 'Checking this spot…') : rulesSummary(t.id, r),
+    r && S.limits && fold(t.id === 'hunt' ? 'Seasons' : 'Limits and openings', 'rules-limits', () => [limitsPart(r.z)]),
+    r && fold(`Zones and land here (${r.hits.length})`, 'rules-zones', () => [h('div', { class: 'card' },
       r.hits.length ? h('ul', { class: 'zones' }, r.hits.map(({ o, p, when }) => { const i = o.info(p); return h('li', { class: p._c ? 'shut' : '', style: `--c:${o.id.startsWith('bc_noshoot') ? BANS[p.kind][0] : o.tiles ? OWNERS[p.o]?.[0] ?? o.color : o.id === 'ab_area' && p.GWA_NAME === 'Green Area' ? OWNERS.crown[0] : o.color}` }, h('b', null, i.title), i.rows.map((x) => h('span', null, x)), i.note && h('span', null, i.note), h('small', null, `${o.file || o.tiles ? 'Map data copied' : 'Checked'} ${when ? new Date(when).toLocaleDateString() : 'date unknown'}`), i.link && /^https?:/.test(i.link) && ext(i.link, 'Official page')); }))
-        : !r.pending.length && h('p', null, r.unchecked.length ? 'Nothing found in the layers that could be checked.' : 'No mapped zones for this activity here. Other rules can still apply.'),
-      r.pending.length > 0 && h('p', { class: 'muted', role: 'status' }, `Still checking: ${r.pending.map((o) => o.name).join(', ')}`),
-      r.unchecked.length > 0 && h('p', { class: 'err' }, icon('warn'), h('span', null, `Couldn't check: ${r.unchecked.map((o) => o.name).join(', ')}. Save or refresh this area while online to use them offline.`))),
-    r && h('h3', null, 'Official rules'), r && h('ul', { class: 'docs' }, t.docs(r.z).map(docRow)),
-    r && t.docs(r.z).some((d) => /\.pdf$/.test(d.url)) && h('p', { class: 'muted' }, 'To read a rulebook with no signal, open it, download the PDF, then add it here. The government sites do not let this app download it for you.'),
-    r && t.facts(r.z).length > 0 && h('h3', null, 'Good to know'), r && t.facts(r.z).length > 0 && h('ul', { class: 'docs' }, t.facts(r.z).map((f) => h('li', null, h('span', null, f.text), ext(f.url, 'Source')))),
+        : !r.pending.length && h('p', null, r.unchecked.length ? 'Nothing found in the layers that could be checked.' : 'No mapped zones for this activity here. Other rules can still apply.'))]),
+    r && fold(`Official rules (${t.docs(r.z).length})`, 'rules-docs', () => [h('ul', { class: 'docs' }, t.docs(r.z).map(docRow)),
+      t.docs(r.z).some((d) => /\.pdf$/.test(d.url)) && h('p', { class: 'muted' }, 'To read a rulebook with no signal, open it, download the PDF, then add it here. The government sites do not let this app download it for you.')]),
+    r && t.facts(r.z).length > 0 && fold(`Good to know (${t.facts(r.z).length})`, 'rules-facts', () => [h('ul', { class: 'docs' }, t.facts(r.z).map((f) => h('li', null, h('span', null, f.text), ext(f.url, 'Source'))))]),
+    t.id === 'hunt' && S.rulesAt && btn('Wind at this spot', () => openWind(S.rulesAt!), { icon: 'wind' }),
+    toggle('Show these zones on the map', null, shown, showZones),
     btn('Report a mistake here', () => feedbackDialog(toast, 'data'), { icon: 'export' }),
     h('p', { class: 'muted' }, `Seasons and limits here are for planning. They can change mid-season, so check the official rules before you go. Boundaries here are simplified, so don't rely on them near an edge. Links checked ${new Date(`${CHECKED}T12:00`).toLocaleDateString()}.`),
   ];
@@ -428,31 +499,35 @@ function reversed(pts: RoutePoint[]): RoutePoint[] { const r = [...pts].reverse(
 const stat = (v: string, l: string) => h('div', null, h('b', null, v), h('small', null, l));
 const hover = (c: number[][]) => (i: number | null) => setData(map, 'hover', i === null ? [] : [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: c[i] } }]);
 
+/** The numbers that matter, kept on top so they show even when the panel is small. */
+const routeSummary = (r: RouteResult) => h('div', { class: 'sum', 'aria-busy': String(S.busy) }, stat(km(r.distance), 'distance'), stat(dur(r.time), 'moving'), stat(mtr(r.gain), 'climb'), btn('Start', () => startFollow(r.coords, r.time, r.cues, `${profileById(S.plan.profile).name} route`), { class: 'pri', icon: 'locate' }));
 function routeCard(r: RouteResult): HTMLElement {
   return h('div', { class: 'card', 'aria-busy': String(S.busy) },
     S.results.length > 1 && segmented('Route options', S.results.map((x, i) => [i, `${i ? `Option ${i + 1}` : 'Best'} · ${km(x.distance)}`] as [number, string]), S.sel, (v) => { S.sel = v; drawRoute(); render(); loadTripTides(); }),
-    h('div', { class: 'stats two' }, stat(km(r.distance), 'distance'), stat(dur(r.time), 'moving time'), stat(mtr(r.gain), 'climb'), stat(mtr(r.loss), 'descent')),
     elevationChart(r.coords, runningDistance(r.coords), hover(r.coords), tripDays(r).slice(0, -1).map((d) => d.to)),
-    h('ul', { class: 'surf' }, r.surfaces.map((s) => h('li', { 'data-s': s.name }, h('i', { style: `width:${Math.max(2, (s.distance / r.distance) * 100)}%` }), h('span', null, s.name), h('span', null, km(s.distance))))),
-    r.warnings.length > 0 && h('div', { class: 'warns' }, h('h3', null, `Check before you go (${r.warnings.length})`), r.warnings.slice(0, 12).map((w) => h('button', { type: 'button', onclick: () => fly(w.at, 14) }, icon('warn'), w.text))),
-    h('div', { class: 'row' }, btn('Start', () => startFollow(r.coords, r.time, r.cues, `${profileById(S.plan.profile).name} route`), { class: 'pri', icon: 'locate' }), btn('Save', saveRoute, { icon: 'saved' }), btn('Share', () => share([asSaved(r, 'Route')], 'route'), { icon: 'export' })),
-    h('details', null, h('summary', null, `Directions (${r.cues.length})`), h('ol', { class: 'cues' }, r.cues.slice(0, 200).map((c) => h('li', null, h('button', { type: 'button', onclick: () => fly(c.at, 15) }, h('span', null, c.text), h('small', null, km(c.dist))))))),
-    h('p', { class: 'muted' }, 'Based on OpenStreetMap. Mapped access and difficulty can be wrong or out of date, so follow signs and closures.'));
+    h('div', { class: 'surf' }, h('div', { class: 'bar', 'aria-hidden': 'true' }, r.surfaces.map((s) => h('i', { 'data-s': s.name, style: `flex:${Math.max(.02, s.distance / (r.distance || 1))}` }))), h('ul', null, r.surfaces.map((s) => h('li', { 'data-s': s.name }, h('span', null, s.name), h('b', null, km(s.distance)))), h('li', { class: 'down' }, h('span', null, 'Descent'), h('b', null, mtr(r.loss))))),
+    r.warnings.length > 0 && h('div', { class: 'warns' }, h('h3', null, `Check before you go (${r.warnings.length})`), r.warnings.slice(0, 12).map((w) => h('button', { type: 'button', onclick: () => { if (phone()) setSize('peek'); fly(w.at, 14); } }, icon('warn'), w.text))),
+    h('div', { class: 'row' }, btn('Save', saveRoute, { icon: 'saved' }), btn('Share', () => share([asSaved(r, 'Route')], 'route'), { icon: 'export' })));
 }
 
+const group = (g: string, on: number, kids: (HTMLElement | false)[]) => h('details', { 'data-k': g, class: 'group', open: openGroups.has(g), ontoggle: (e: Event) => { (e.target as HTMLDetailsElement).open ? openGroups.add(g) : openGroups.delete(g); } }, h('summary', null, g, on ? h('small', null, `${on} on`) : null), kids);
+const modePicker = (cur: Mode | undefined, on: (m: Mode) => void) => h('div', { class: 'modes', role: 'group', 'aria-label': 'Map mode' }, MODES.map((m) => h('button', { type: 'button', 'aria-pressed': String(m === cur), title: m.about, onclick: () => on(m) }, icon(m.icon), m.name)));
+/** Starts the planner and the Rules tab on what the mode is for. A route already drawn keeps its activity. */
+function useMode(m: Mode) { if (!S.plan.points.length) { S.plan.profile = m.profile; kvSet('plan', S.plan); } S.topic = m.topic; kvSet('topic', m.topic); }
 const keyRow = (k: [string, string][]) => h('span', { class: 'legend' }, k.map(([c, t]) => h('i', { style: `--c:${c}` }, t)));
 function layersTab(): Parts {
   const L = S.layers, set = (o: Partial<Layers>) => { Object.assign(L, o); kvSet('layers', L); applyLayers(map, L); refreshOverlays(); render(); };
   const offlineHas = (id: string) => S.regions.some((r) => r.layers.includes(id));
   return [
-    h('h2', null, 'Layers'), segmented('Base map', [['map', 'Map'], ['topo', 'Gov. topo'], ['sat', 'Satellite']], L.base, (v) => set({ base: v as 'map' })),
+    h('h2', null, 'Layers'), modePicker(modeOf(L), (m) => { set(withMode(L, m)); useMode(m); toast(`${m.name}: ${m.about}.`); }), segmented('Base map', [['map', 'Map'], ['topo', 'Gov. topo'], ['sat', 'Satellite']], L.base, (v) => set({ base: v as 'map' })),
     L.base === 'sat' && h('p', { class: 'muted' }, 'Satellite tiles you have already viewed stay available offline. They are not part of area downloads.'),
-    h('h3', null, 'Terrain'), toggle('Contours', null, L.contours, (v) => set({ contours: v })), toggle('Hill shading', null, L.hillshade, (v) => set({ hillshade: v })),
+    h('h3', null, 'Colours'), segmented('Colours', [['auto', 'Auto'], ['day', 'Day'], ['night', 'Night'], ['sun', 'Bright sun']], S.look, setLook),
+    group('Terrain', [L.contours, L.hillshade, L.slope, L.terrain].filter(Boolean).length, [toggle('Contours', null, L.contours, (v) => set({ contours: v })), toggle('Hill shading', null, L.hillshade, (v) => set({ hillshade: v })),
     toggle('Slope angle', 'For avalanche terrain and off-trail planning', L.slope, (v) => set({ slope: v }), L.slope && h('span', { class: 'legend' }, SLOPE_LEGEND.map((s) => h('i', { style: `--c:${s.color}` }, s.label)))),
     L.slope && h('p', { class: 'muted' }, 'Computed from roughly 25 m terrain data. Short steep rolls and cliffs will not show.'),
-    toggle('3D terrain', 'Tilt with two fingers or right-drag', L.terrain, (v) => { set({ terrain: v }); map.easeTo({ pitch: v ? 60 : 0 }); }),
-    h('h3', null, 'Places'), toggle('Camps, outhouses, cabins, water and more', 'All of BC and Alberta, from OpenStreetMap. Built in, and saved areas add newer ones.', L.poi, (v) => set({ poi: v }), L.poi && keyRow(Object.entries(POI_KINDS).filter(([k]) => k !== 'peak').map(([, p]) => [p.color, p.name]))),
-    h('h3', null, 'Public data'), ...GROUPS.map((g) => { const list = OVERLAYS.filter((o) => o.group === g), on = list.filter((o) => L.overlays.includes(o.id)).length; return h('details', { 'data-k': g, open: openGroups.has(g), ontoggle: (e: Event) => { (e.target as HTMLDetailsElement).open ? openGroups.add(g) : openGroups.delete(g); } }, h('summary', null, on ? `${g} (${on} on)` : g), list.map((o) => toggle(o.name, `${o.about} ${o.area}.`, L.overlays.includes(o.id), (v) => set({ overlays: v ? [...L.overlays, o.id] : L.overlays.filter((x) => x !== o.id) }), o.legend && L.overlays.includes(o.id) ? h('div', null, keyRow(o.legend), h('small', null, o.file ? 'Built in, works offline' : offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)) : o.id === 'bc_rec' ? h('div', null, keyRow([...Object.values(REC_ICONS).map((r): [string, string] => [r.color, r.name]), ['#b91c1c', 'Closed']]), h('small', null, offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)) : h('span', { class: 'key', style: `--c:${o.color}` }, o.file ? 'Built in, works offline' : offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)))); }),
+    toggle('3D terrain', 'Tilt with two fingers or right-drag', L.terrain, (v) => { set({ terrain: v }); map.easeTo({ pitch: v ? 60 : 0 }); })]),
+    group('Places', +L.poi, [toggle('Camps, outhouses, cabins, water and more', 'All of BC and Alberta, from OpenStreetMap. Built in, and saved areas add newer ones. Outhouses, food caches, viewpoints and dump stations appear once you zoom in.', L.poi, (v) => set({ poi: v }), L.poi && keyRow(Object.entries(POI_KINDS).filter(([k]) => k !== 'peak').map(([, p]) => [p.color, p.name])))]),
+    ...GROUPS.map((g) => { const list = OVERLAYS.filter((o) => o.group === g), on = list.filter((o) => L.overlays.includes(o.id)).length; return group(g, on, list.map((o) => toggle(o.name, `${o.about} ${o.area}.`, L.overlays.includes(o.id), (v) => set({ overlays: v ? [...L.overlays, o.id] : L.overlays.filter((x) => x !== o.id) }), o.legend && L.overlays.includes(o.id) ? h('div', null, keyRow(o.legend), h('small', null, o.file ? 'Built in, works offline' : offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)) : o.id === 'bc_rec' ? h('div', null, keyRow([...Object.values(REC_ICONS).map((r): [string, string] => [r.color, r.name]), ['#b91c1c', 'Closed']]), h('small', null, offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)) : h('span', { class: 'key', style: `--c:${o.color}` }, o.file ? 'Built in, works offline' : offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)))); }),
   ];
 }
 
@@ -480,11 +555,12 @@ function offlineTab(): Parts {
 }
 const WX: [number, string][] = [[0, 'Clear'], [2, 'Part cloud'], [3, 'Cloudy'], [48, 'Fog'], [57, 'Drizzle'], [67, 'Rain'], [77, 'Snow'], [82, 'Showers'], [86, 'Snow showers'], [99, 'Thunder']];
 let index: NetIndex | null = null, majorsOpen = false;
+function saveMajor(m: Major) { navigator.storage?.persist?.(); runDownload({ name: m.name, bbox: m.bbox, layers: m.whole || m.prov !== 'BC' ? [] : ['bc_land'], topo: false, major: m.id, zoom: majorZoom(m) }); }
 function majorPicker(): HTMLElement {
   if (!index) netIndex().then((i) => { index = i; if (S.tab === 'offline' && !S.dl) render(); }, () => {});
   const row = (m: Major) => { const zoom = majorZoom(m), net = index && netSize(index, m.bbox), have = S.regions.find((r) => r.major === m.id);
     return h('div', { class: 'major' }, h('button', { type: 'button', class: 'link', onclick: () => fit(m.bbox) }, m.name), h('small', null, net ? `~${mb(net.bytes + estimate(m.bbox, false, zoom).bytes)}` : ''),
-      have ? h('small', { class: 'got' }, 'Saved') : iconBtn(`Save ${m.name}`, 'offline', async () => { const size = net ? `About ${mb(net.bytes + estimate(m.bbox, false, zoom).bytes)}. ` : ''; if (await ask(`Save ${m.name}?`, 'Save', undefined, `${size}Keep the app open until it finishes. Wi-Fi is best.`)) { navigator.storage?.persist?.(); runDownload({ name: m.name, bbox: m.bbox, layers: m.whole ? [] : [m.prov === 'BC' ? 'bc_land' : 'ab_land'], topo: false, major: m.id, zoom }); } })); };
+      have ? h('small', { class: 'got' }, 'Saved') : iconBtn(`Save ${m.name}`, 'offline', async () => { const size = net ? `About ${mb(net.bytes + estimate(m.bbox, false, zoom).bytes)}. ` : ''; if (await ask(`Save ${m.name}?`, 'Save', undefined, `${size}Keep the app open until it finishes. Wi-Fi is best.`)) saveMajor(m); })); };
   return h('details', { class: 'majors', open: majorsOpen, ontoggle: (e: Event) => { majorsOpen = (e.target as HTMLDetailsElement).open; } }, h('summary', null, 'Whole regions'),
     h('p', { class: 'muted' }, 'Every road and trail for planning routes offline, with a simpler map. For the detailed map, with trail lines and contours, also save the area you are going to.'),
     (['BC', 'Alberta'] as const).map((p) => h('div', null, h('h3', null, p), MAJORS.filter((m) => m.prov === p).map(row))), index && h('p', { class: 'muted' }, `Roads and trails from OpenStreetMap, ${index.date}.`));
@@ -510,6 +586,7 @@ async function runDownload(spec: Parameters<typeof downloadRegion>[0]) {
   const abort = new AbortController(); S.dl = { p: { label: 'Starting', done: 0, total: 0 }, abort, name: spec.name }; render(); let last = 0;
   try {
     const r = await downloadRegion(spec, (p) => { const stage = p.label !== S.dl!.p.label; S.dl!.p = p; if (S.tab === 'offline' && (stage || performance.now() - last > 150 || p.done === p.total)) { last = performance.now(); render(); } }, abort.signal);
+    if (!r.major) fetchWind([(r.bbox[0] + r.bbox[2]) / 2, (r.bbox[1] + r.bbox[3]) / 2]).catch(() => {}); // so there is some wind to go by offline
     toast(r.warnings.length ? `${r.name} saved, with ${r.warnings.length === 1 ? 'a problem' : 'problems'} to check.` : `${r.name} is ready to use offline.`);
   } catch (e) { toast(abort.signal.aborted ? 'Download cancelled.' : (e as Error).message); }
   S.dl = null; await regionsChanged();
@@ -527,15 +604,23 @@ function savedTab(): Parts {
     counts.length > 0 && (counts.length > 1 || counts[0][0] !== UNTAGGED) && h('fieldset', { class: 'chips' }, h('legend', null, 'Show on the map and in this list'), h('button', { type: 'button', 'aria-pressed': String(!live.length), onclick: () => setFilter([]) }, 'All'),
       counts.map(([k, n, c]) => h('button', { type: 'button', 'aria-pressed': String(live.includes(k)), onclick: () => setFilter(live.includes(k) ? live.filter((x) => x !== k) : [...live, k]) }, `${n} (${c})`))),
     live.length > 0 && btn('Share these waypoints', () => share(shown, 'waypoints'), { icon: 'export' }),
-    ...shown.map(savedCard), lines.length > 0 && h('h3', null, `Routes and tracks (${lines.length})`), ...lines.map(savedCard),
+    ...shown.map(savedCard), lines.length > 0 && h('h3', null, `Routes and tracks (${lines.length})`), ...lines.map(savedCard), backupCard(),
   ];
 }
 function savedCard(s: Saved): HTMLElement {
-  return h('div', { class: 'card' }, h('div', { class: 'row' }, s.kind === 'waypoint' && badge(s.type), h('button', { type: 'button', class: 'link', onclick: () => showSaved(s) }, s.name),
-      iconBtn(s.visible ? 'Hide on map' : 'Show on map', s.visible ? 'eye' : 'eyeoff', () => put({ ...s, visible: !s.visible })), iconBtn(`Share ${s.name}`, 'export', () => share([s], s.name)), iconBtn(`Delete ${s.name}`, 'trash', () => removeSaved(s))),
-      h('p', { class: 'muted' }, [s.kind === 'waypoint' ? wpAbout(s) || 'Waypoint' : s.kind === 'track' ? 'Track' : 'Route', s.stats && `${km(s.stats.distance)} · ${mtr(s.stats.gain)} climb${s.stats.time ? ` · ${dur(s.stats.time)}` : ''}`, new Date(s.created).toLocaleDateString()].filter(Boolean).join(' · ')), s.note && h('p', { class: 'note' }, s.note),
-      s.kind === 'waypoint' && h('div', { class: 'row' }, btn('Edit', () => editWaypoint(s))), savedDays(s),
-      s.kind !== 'waypoint' && h('div', { class: 'row' }, btn('Follow', () => startFollow(s.coords, s.stats?.time ?? 0, [], s.name), { icon: 'locate' }), s.points && btn('Edit', () => { S.plan = { ...S.plan, profile: s.activity ?? S.plan.profile, points: structuredClone(s.points!), loop: !!s.loop, trip: s.trip ? { ...trip(), on: true, start: s.trip.start } : S.plan.trip && { ...S.plan.trip, on: false } }; S.tab = 'plan'; replan(); showSaved(s); })));
+  const point = s.kind === 'waypoint', facts = [point ? wpAbout(s) || 'Waypoint' : s.kind === 'track' ? 'Track' : 'Route', new Date(s.created).toLocaleDateString()].join(' · ');
+  return h('div', { class: 'card item' }, h('button', { type: 'button', class: 'link head', onclick: () => showSaved(s) },
+      point ? badge(s.type) : h('span', { class: 'thumb' }, shapeThumb(s.coords, s.kind === 'track' ? '#2563c9' : '#d0156b')), h('span', null, h('b', null, s.name), h('small', null, facts))),
+      s.stats && h('div', { class: 'stats' }, stat(km(s.stats.distance), 'distance'), stat(mtr(s.stats.gain), 'climb'), s.stats.time > 0 && stat(dur(s.stats.time), s.kind === 'track' ? 'total time' : 'moving')), !point && miniProfile(s.coords),
+      s.note && h('p', { class: 'note' }, s.note), photoStrip(s), savedDays(s),
+      h('div', { class: 'row' }, point && btn('Edit', () => editWaypoint(s)), !point && btn('Follow', () => startFollow(s.coords, s.stats?.time ?? 0, [], s.name), { icon: 'locate' }),
+      !point && s.points && btn('Edit', () => { S.plan = { ...S.plan, profile: s.activity ?? S.plan.profile, points: structuredClone(s.points!), loop: !!s.loop, trip: s.trip ? { ...trip(), on: true, start: s.trip.start } : S.plan.trip && { ...S.plan.trip, on: false } }; S.tab = 'plan'; replan(); showSaved(s); }), h('span', { class: 'gap' }),
+      iconBtn(s.visible ? 'Hide on map' : 'Show on map', s.visible ? 'eye' : 'eyeoff', () => put({ ...s, visible: !s.visible })), iconBtn(`Share ${s.name}`, 'export', () => share([s], s.name)), iconBtn(`Delete ${s.name}`, 'trash', () => removeSaved(s))));
+}
+const photoStrip = (s: Saved) => (s.photos?.length ? h('div', { class: 'strip' }, s.photos.map((id, i) => h('button', { type: 'button', class: 'shot', 'aria-label': `Open photo ${i + 1} of ${s.name}`, onclick: () => showPhotos(s, i) }, photoImg(id, false, '')))) : null);
+function showPhotos(s: Saved, first: number) {
+  const row = h('div', { class: 'gallery', tabindex: 0, 'aria-label': 'Photos' }, s.photos!.map((id, i) => photoImg(id, true, `${s.name}, photo ${i + 1}`))), d = h('dialog', { class: 'photos' }, h('form', { method: 'dialog' }, row, h('div', { class: 'row end' }, h('b', { class: 'gap' }, s.name), h('button', { class: 'pri' }, 'Close')))) as HTMLDialogElement;
+  d.addEventListener('close', () => d.remove()); document.body.append(d); d.showModal(); (row.children[first] as HTMLElement)?.scrollIntoView({ inline: 'center' });
 }
 const badge = (type?: string) => { // the same square symbol as on the map
   const t = cleanType(type), ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
@@ -548,29 +633,71 @@ function waypointForm(s: Saved): Promise<Saved | null> {
   return new Promise((done) => {
     const name = h('input', { value: s.name, maxlength: 80, placeholder: 'Waypoint' }) as HTMLInputElement, note = h('textarea', { value: s.note ?? '', rows: 3, maxlength: 2000 }) as HTMLTextAreaElement;
     const pick = (type: string, group: string, value: string, on: boolean, ...kids: (Node | string)[]) => h('label', { class: 'chip' }, h('input', { type, name: group, value, checked: on }), ...kids), cur = cleanType(s.type) ?? '', tags = cleanTags(s.tags) ?? [];
+    let shots: (string | Photo)[] = [...(s.photos ?? [])]; const strip = h('div', { class: 'strip' }), err = h('p', { class: 'err', role: 'alert', hidden: true }), fail = (t: string) => { err.textContent = t; err.hidden = !t; };
+    const drawShots = () => strip.replaceChildren(...shots.map((p, i) => h('span', { class: 'shot' }, photoImg(p, false, `Photo ${i + 1}`), iconBtn(`Remove photo ${i + 1}`, 'close', () => { shots = shots.filter((x) => x !== p); drawShots(); }))));
+    const take = async (e: Event) => { const el = e.target as HTMLInputElement; fail(''); for (const f of [...el.files!]) { if (shots.length >= MAX_PHOTOS) { fail(`A waypoint can hold ${MAX_PHOTOS} photos.`); break; } try { shots.push(await readPhoto(f)); } catch (x) { fail((x as Error).message); } } el.value = ''; drawShots(); };
+    const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: take }), files = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: take }); drawShots();
     const form = h('form', { method: 'dialog' }, h('h2', null, s.name ? 'Edit waypoint' : 'New waypoint'), h('label', { class: 'field' }, 'Name', name),
       h('fieldset', { class: 'chips' }, h('legend', null, 'Type'), pick('radio', 'type', '', !cur, badge(), 'General'), Object.entries(WP_TYPES).map(([k, t]) => pick('radio', 'type', k, cur === k, badge(k), t.name))),
       h('fieldset', { class: 'chips' }, h('legend', null, 'Activities (choose any)'), Object.entries(ACTIVITIES).map(([k, n]) => pick('checkbox', 'tags', k, tags.includes(k), n))),
+      h('div', { class: 'field' }, 'Photos', strip, h('div', { class: 'row' }, camera, files, navigator.maxTouchPoints > 0 && btn('Take photo', () => camera.click(), { icon: 'camera' }), btn('Add photos', () => files.click(), { icon: 'image' })), h('small', { class: 'muted' }, 'Kept on this device, and in your backups.'), err),
       h('label', { class: 'field' }, 'Notes', note), h('div', { class: 'row end' }, btn('Cancel', () => d.close('')), h('button', { class: 'pri', value: 'ok' }, 'Save'))) as HTMLFormElement;
     const d = h('dialog', { class: 'wide' }, form) as HTMLDialogElement;
-    d.addEventListener('close', () => {
-      d.remove(); if (d.returnValue !== 'ok') return done(null); const f = new FormData(form), type = cleanType(f.get('type') as string);
-      done({ ...s, name: name.value.trim() || (type ? WP_TYPES[type].name : 'Waypoint'), note: note.value.trim() || undefined, type, tags: cleanTags(f.getAll('tags') as string[]) });
+    d.addEventListener('close', async () => {
+      d.remove(); if (d.returnValue !== 'ok') return done(null); const f = new FormData(form), type = cleanType(f.get('type') as string), photos: string[] = [];
+      for (const p of shots) try { photos.push(typeof p === 'string' ? p : await keepPhoto(p)); } catch (e) { toast((e as Error).message); }
+      done({ ...s, photos: photos.length ? photos : undefined, name: name.value.trim() || (type ? WP_TYPES[type].name : 'Waypoint'), note: note.value.trim() || undefined, type, tags: cleanTags(f.getAll('tags') as string[]) });
     });
     document.body.append(d); d.showModal(); name.focus();
   });
 }
 /** Saves it, and drops the filter if that would hide what was just saved. */
-async function putWaypoint(s: Saved) { await put(s); if (!matches(s, liveFilter(S.saved, S.wpFilter))) { await setFilter([]); toast('Showing all waypoints, so you can see this one.'); } }
+async function putWaypoint(s: Saved) { await put(s); if (!matches(s, liveFilter(S.saved, S.wpFilter))) { await setFilter([]); toast('Showing all waypoints, so you can see this one.'); } await dropUnused(); }
 async function editWaypoint(s: Saved) { const e = await waypointForm(s); if (e) await putWaypoint(e); }
 async function setFilter(f: string[]) { S.wpFilter = f; await kvSet('wpFilter', f); drawSaved(); render(); }
-async function put(s: Saved) { await (await db()).put('saved', s); await savedChanged(); }
+async function put(s: Saved) { await (await db()).put('saved', { ...s, updated: Date.now() }); await savedChanged(); }
 async function savedChanged() { S.saved = await (await db()).getAll('saved'); drawSaved(); render(); }
-async function removeSaved(s: Saved) { if (await ask(`Delete ${s.name}?`, 'Delete')) { await (await db()).delete('saved', s.id); await savedChanged(); } }
+async function removeSaved(s: Saved) { if (await ask(`Delete ${s.name}?`, 'Delete')) { await (await db()).delete('saved', s.id); await dropUnused(); await savedChanged(); } }
 function showSaved(s: Saved) { if (s.kind === 'waypoint') fly(s.coords[0] as LngLat, 14); else fit(boundsOf(s.coords)); }
 const asSaved = (r: RouteResult, name: string): Saved => ({ id: uid(), kind: 'route', name, created: Date.now(), visible: true, coords: r.coords, activity: S.plan.profile, points: structuredClone(S.plan.points), ...(S.plan.loop && { loop: true }), ...savedTrip(r), stats: { distance: r.distance, gain: r.gain, loss: r.loss, time: r.time } });
 async function saveRoute() { const r = S.results[S.sel], name = await ask('Name this route', 'Save', `${profileById(S.plan.profile).name} ${new Date().toLocaleDateString()}`); if (name) { await put(asSaved(r, name)); toast('Route saved.'); } }
-async function download(items: Saved[], name: string) { const f = gpxFile(items.flatMap(expandTrip), name); if (native) return native.saveFile(f.name, f.type, await base64(f)); const a = h('a', { href: URL.createObjectURL(f), download: f.name }) as HTMLAnchorElement; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
+async function download(items: Saved[], name: string) { const f = gpxFile(items.flatMap(expandTrip), name); afterSave = null; await saveBlob(f.name, f); }
+// ---------- backup ----------
+const PREFS = ['layers', 'topic', 'voice', 'look', 'wpFilter'];
+function backupCard(): HTMLElement {
+  const file = h('input', { type: 'file', hidden: true, onchange: (e: Event) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) restore(f); } }), old = S.saved.some((s) => (s.updated ?? s.created) > S.backedUp);
+  return h('div', { class: 'card' }, h('h3', null, 'Backup'), h('p', { class: 'muted' }, `One file with your waypoints, photos, routes, tracks and settings. Keep a copy somewhere other than this ${native ? 'phone' : 'device'}: ${native ? 'uninstalling the app' : "clearing the browser's data"} deletes everything in it. Maps are not included.`),
+    S.saved.length > 0 && old && h('p', { class: 'err' }, icon('warn'), S.backedUp ? `Some things have changed since the last backup, ${ago(S.backedUp)}.` : 'Nothing is backed up yet.'), S.backedUp > 0 && !old && h('p', { class: 'muted' }, `Last backup ${ago(S.backedUp)}.`),
+    file, h('div', { class: 'row' }, S.saved.length > 0 && btn('Back up', backup, { class: old ? 'pri' : '', icon: 'export' }), btn('Restore', () => file.click(), { icon: 'offline' })));
+}
+let backingUp = false;
+async function backup() {
+  if (backingUp) return; backingUp = true; toast('Preparing your backup…');
+  try {
+    const d = await db(), made = Date.now(), saved = await d.getAll('saved'), photos: Backup['photos'] = {}, enc = (b: ArrayBuffer) => base64(new Blob([b]));
+    for (const id of new Set(saved.flatMap((s) => s.photos ?? []))) { const p = await getPhoto(id); if (p) photos[id] = [await enc(p.b), await enc(p.s)]; }
+    const settings = Object.fromEntries((await Promise.all(PREFS.map(async (k) => [k, await d.get('kv', k)] as const))).filter((x) => x[1] !== undefined));
+    await saveBlob(`switchback-${today()}.backup`, await pack({ app: 'switchback', v: 1, made, saved, photos, settings, areas: S.regions.map(({ name, bbox }) => ({ name, bbox })) }));
+    const done = async () => { S.backedUp = made; await kvSet('backedUp', made); if (S.tab === 'saved') render(); }; if (native) afterSave = done; else { await done(); toast('Backup saved to your downloads.'); }
+  } catch (e) { toast(`The backup didn't work: ${(e as Error).message}`); } finally { backingUp = false; }
+}
+/** Runs once Android says the file has been written. */
+let afterSave: (() => unknown) | null = null;
+async function restore(f: File) {
+  try {
+    const b = await unpack(f), d = await db(), m = merge(await d.getAll('saved'), b.saved), n = m.add.length + m.update.length, fresh = !S.saved.length, pics = Object.keys(b.photos).length;
+    if (!b.saved.length) throw new Error('There is nothing in that backup.');
+    if (!(await ask('Restore this backup?', 'Restore', undefined, `Made ${new Date(b.made).toLocaleDateString()}. It adds ${m.add.length} ${m.add.length === 1 ? 'item' : 'items'}, updates ${m.update.length} and leaves ${m.same} as they are.${pics ? ` Photos: ${pics}.` : ''} Nothing on this device is removed.`))) return;
+    for (const s of [...m.add, ...m.update]) for (const id of s.photos ?? []) if (b.photos[id] && !(await getPhoto(id))) await keepPhoto({ b: unbase64(b.photos[id][0]), s: unbase64(b.photos[id][1]) }, id); // photos first, so an item never points at one that is missing
+    const tx = d.transaction('saved', 'readwrite'); for (const s of [...m.add, ...m.update]) tx.store.put(s); await tx.done; await dropUnused();
+    if (fresh) { // a new phone also gets the settings back
+      const L = b.settings.layers as Partial<Layers> | undefined, look = b.settings.look; if (L && Array.isArray(L.overlays)) { S.layers = { ...S.layers, ...Object.fromEntries((['hillshade', 'contours', 'slope', 'poi'] as const).filter((k) => typeof L[k] === 'boolean').map((k) => [k, L[k]])), overlays: L.overlays.filter((x) => overlayById(x)) }; await kvSet('layers', S.layers); applyLayers(map, S.layers); refreshOverlays(); }
+      if (typeof look === 'string' && ['auto', 'day', 'night', 'sun'].includes(look)) setLook(look as Look); if (TOPICS.some((t) => t.id === b.settings.topic)) { S.topic = b.settings.topic as string; await kvSet('topic', S.topic); }
+    }
+    await setFilter([]); await savedChanged(); if (n) fit(boundsOf([...m.add, ...m.update].flatMap((s) => s.coords)));
+    toast(`Restored ${n} ${n === 1 ? 'item' : 'items'}.${fresh && b.areas.length ? ' Offline maps need downloading again.' : ''}`);
+  } catch (e) { toast((e as Error).message); }
+}
 /** Offers every way this device can pass items on. Stays open if one fails, so another can be tried. */
 function share(items: Saved[], name: string) {
   const file = gpxFile(items.flatMap(expandTrip), name), one = items.length === 1 && items[0].kind === 'waypoint' ? items[0] : null, text = one && waypointText(one), err = h('p', { class: 'err', role: 'alert', hidden: true });
@@ -582,7 +709,7 @@ function share(items: Saved[], name: string) {
     text && go('Copy location', 'saved', async () => { try { await copyText(text); d.close(); toast('Location copied.'); } catch { fail("The location couldn't be copied."); } }),
     sendable && go('Send GPX file', 'export', sender({ files: [file], title: name }, "This browser won't send GPX files. Download it instead, then attach it to a message."), !text),
     go('Download GPX file', 'offline', () => { download(items, name); d.close(); }, !text && !sendable),
-    h('p', { class: 'muted' }, `GPX files open in most mapping apps.${extra ? ` This one includes ${extra}.` : ''}${items.some((s) => s.trip) ? ' Trips are sent as one route per day, plus your camps.' : ''}`), err,
+    h('p', { class: 'muted' }, `GPX files open in most mapping apps.${extra ? ` This one includes ${extra}.` : ''}${items.some((s) => s.trip) ? ' Trips are sent as one route per day, plus your camps.' : ''}${items.some((s) => s.photos?.length) ? ' Photos are not included.' : ''}`), err,
     h('div', { class: 'row end' }, btn('Cancel', () => d.close())))) as HTMLDialogElement;
   d.addEventListener('close', () => d.remove()); document.body.append(d); d.showModal();
 }
@@ -594,8 +721,8 @@ async function importFiles(files: Iterable<File>) {
 
 // ---------- map drawing ----------
 const boundsOf = (c: number[][]): BBox => c.reduce<BBox>((b, p) => [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[0]), Math.max(b[3], p[1])], [180, 90, -180, -90]);
-const pad = () => (innerWidth >= 800 ? { left: S.open ? 420 : 110, top: 90, right: 80, bottom: 60 } : { left: 40, right: 70, top: 90, bottom: S.open ? innerHeight * .5 : 100 });
-const fit = (b: BBox) => map.fitBounds(b, { padding: pad(), maxZoom: 15 }); const fly = (at: LngLat, zoom: number) => map.easeTo({ center: at, zoom: Math.max(map.getZoom(), zoom), padding: { left: 0, top: 0, right: 0, bottom: 0 } });
+const pad = () => (innerWidth >= 800 ? { left: S.open ? 420 : 110, top: 90, right: 80, bottom: 60 } : { left: 40, right: 70, top: 90, bottom: covered() + 30 });
+const fit = (b: BBox) => map.fitBounds(b, { padding: pad(), maxZoom: 15 }); const fly = (at: LngLat, zoom: number) => map.easeTo({ center: at, zoom: Math.max(map.getZoom(), zoom), offset: [0, -covered() / 2] });
 const line = (c: number[][], properties: object): GeoJSON.Feature => ({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: c } });
 function drawRoute() { setData(map, 'route', S.results.flatMap((r, i) => { const days = i === S.sel ? tripDays(r) : []; return days.length > 1 ? days.map((d, k) => line(r.coords.slice(d.from, d.to + 1), { sel: true, i, color: dayColor(k) })) : [line(r.coords, { sel: i === S.sel, i })]; })); }
 function drawSaved() { const live = liveFilter(S.saved, S.wpFilter); setData(map, 'saved', S.saved.filter((s) => s.visible && matches(s, live)).map((s) => (s.kind === 'waypoint' ? { type: 'Feature', properties: { id: s.id, name: s.name, kind: s.kind, ...(cleanType(s.type) && { icon: `wp-${s.type}` }) }, geometry: { type: 'Point', coordinates: s.coords[0] } } : line(s.coords, { id: s.id, name: s.name, kind: s.kind })))); }
@@ -613,7 +740,7 @@ function drawPoints() {
 }
 /** Opens the Offline tab with the route framed, and room around it for the trails nearby. */
 function frameRoute() {
-  const b = boundsOf(S.plan.points.map((p) => p.at)); S.drawing = false; S.tab = 'offline'; S.open = true; render();
+  const b = boundsOf(S.plan.points.map((p) => p.at)); S.drawing = false; openTab('offline'); render();
   map.fitBounds([b[0] - .08, b[1] - .05, b[2] + .08, b[3] + .05], { padding: pad() });
 }
 let seq = 0;
@@ -634,7 +761,7 @@ const drawnFiles = new Set<string>(); let overlaySeq = 0; const local = new Map<
 async function refreshOverlays(reload = false) {
   const id = ++overlaySeq; if (reload) local.clear();
   const b = map.getBounds(), box: BBox = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], z = map.getZoom();
-  if (!local.has('poi')) { const saved = await savedOverlay('poi'); local.set('poi', mergePlaces(saved, await loadPlaces().catch(() => []))); setData(map, 'poi', local.get('poi')!); }
+  if (!local.has('poi')) { const saved = await savedOverlay('poi'); local.set('poi', mergePlaces(saved, await loadPlaces().catch(() => []))); const minor = (f: GeoJSON.Feature) => MINOR.includes(f.properties!.kind); setData(map, 'poi', local.get('poi')!.filter((f) => !minor(f) && f.properties!.kind !== 'peak')); setData(map, 'poi-minor', local.get('poi')!.filter(minor)); }
   await Promise.all(S.layers.overlays.map(overlayById).map(async (o) => {
     if (!o) return;
     if (o.tiles) { if (o.id === 'bc_land' && !drawnFiles.has('bc_wmu')) { drawnFiles.add('bc_wmu'); await loadBundled(overlayById('bc_wmu')!).then((f) => setData(map, 'bc_wmu', f.features), () => { drawnFiles.delete('bc_wmu'); }); } return; }
@@ -652,23 +779,25 @@ async function refreshOverlays(reload = false) {
 // ---------- map interaction ----------
 const addPoint = (at: LngLat, straight = S.straight) => { S.plan.points = [...S.plan.points, { at, straight: S.plan.points.length > 0 && straight }]; replan(); };
 let popup: ml.Popup | undefined;
-function pop(at: LngLat, ...kids: (HTMLElement | null | false)[]) { popup?.remove(); if (innerWidth < 800 && S.open) { S.open = false; render(); } popup = new ml.Popup({ maxWidth: '300px', focusAfterOpen: true }).setLngLat(at).setDOMContent(h('div', { class: 'pop' }, kids)).addTo(map); }
+function pop(at: LngLat, ...kids: (HTMLElement | null | false)[]) { popup?.remove(); if (phone() && S.open && S.size !== 'peek') setSize('peek'); popup = new ml.Popup({ maxWidth: '300px', focusAfterOpen: true }).setLngLat(at).setDOMContent(h('div', { class: 'pop' }, kids)).addTo(map); }
 const infoNodes = (i: Info) => [h('h3', null, i.title), ...i.rows.map((r) => h('p', { class: r.startsWith('CLOSED') ? 'err' : '' }, r)), i.note ? h('p', { class: 'note' }, i.note) : null, i.link && /^https?:\/\//.test(i.link) ? h('a', { href: i.link, target: '_blank', rel: 'noopener' }, 'More details') : null];
 function poiInfo(p: any): Info {
   const k = POI_KINDS[p.kind]; return { title: p.name || k.name, link: p.website, note: p.desc, rows: [p.name && k.name, p.has && `Also mapped here: ${p.has}`, p.ele && `${p.ele} m`, p.capacity && `Capacity ${p.capacity}`, p.fee && `Fee: ${p.fee}`, p.access && `Access: ${p.access}`, p.seasonal && `Seasonal: ${p.seasonal}`, p.kind === 'water' && (p.drinking === 'yes' ? 'Mapped as drinkable' : p.drinking === 'no' ? 'Mapped as not drinkable' : 'Treat before drinking. Sources can dry up.')].filter(Boolean) };
 }
-const goTo = (at: LngLat, name?: string) => h('div', { class: 'row' }, btn('Route from here', () => { popup?.remove(); S.plan.points = [{ at }, ...S.plan.points.slice(1)]; S.tab = 'plan'; S.open = true; if (S.plan.points.length < 2) S.drawing = true; replan(); }), btn('Route to here', () => { popup?.remove(); S.tab = 'plan'; S.open = true; if (!S.plan.points.length && gps.fix) S.plan.points = [{ at: gps.fix.at }]; addPoint(at, false); if (S.plan.points.length < 2) toast('Now add a starting point.'), S.drawing = true; }), S.plan.points.length > 1 && btn('Stay overnight here', () => { popup?.remove(); campHere(at, name); }, { icon: 'moon' }));
+const goTo = (at: LngLat, name?: string) => h('div', { class: 'row' }, btn('Route from here', () => { popup?.remove(); S.plan.points = [{ at }, ...S.plan.points.slice(1)]; openTab('plan', 'peek'); if (S.plan.points.length < 2) S.drawing = true; replan(); }), btn('Route to here', () => { popup?.remove(); openTab('plan', 'peek'); if (!S.plan.points.length && gps.fix) S.plan.points = [{ at: gps.fix.at }]; addPoint(at, false); if (S.plan.points.length < 2) toast('Now add a starting point.'), S.drawing = true; }), S.plan.points.length > 1 && btn('Stay overnight here', () => { popup?.remove(); campHere(at, name); }, { icon: 'moon' }));
 const crownInfo = async (at: LngLat) => overlayById('bc_land')!.info((await zonesAt(at, ['bc_land'])).hits[0]?.p ?? { o: 'crown' });
 map.on('click', async (e) => {
   const at: LngLat = [e.lngLat.lng, e.lngLat.lat]; if (S.drawing) return addPoint(at);
+  if (S.tool?.kind === 'measure') return setTool({ kind: 'measure', pts: [...S.tool.pts, at] }); if (S.tool?.kind === 'wind') return void openWind(at);
+  const crowd = map.queryRenderedFeatures(e.point, { layers: ['poi-group', 'bc_rec-group'] })[0]; if (crowd) { const z = await (map.getSource(crowd.source) as ml.GeoJSONSource).getClusterExpansionZoom(crowd.properties.cluster_id).catch(() => map.getZoom() + 2); return void map.easeTo({ center: (crowd.geometry as GeoJSON.Point).coordinates as LngLat, zoom: Math.min(z + .3, 15), offset: [0, -covered() / 2] }); }
   if (S.tab === 'rules' && S.open) return void checkRules(at);
   const near = (l: string[]) => map.queryRenderedFeatures([[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]], { layers: l });
   const alt = near(['alt'])[0]; if (alt) { S.sel = alt.properties.i; drawRoute(); render(); return void loadTripTides(); }
   const f = near(CLICKABLE).sort((a, b) => CLICKABLE.indexOf(a.layer.id) - CLICKABLE.indexOf(b.layer.id))[0]; if (!f) return;
   const spot: LngLat = f.geometry.type === 'Point' ? (f.geometry.coordinates as LngLat) : at, s = f.source === 'saved' && S.saved.find((x) => x.id === f.properties.id);
-  if (s) return pop(spot, h('h3', null, s.name), s.kind === 'waypoint' && wpAbout(s) ? h('p', { class: 'muted' }, wpAbout(s)) : null, s.note ? h('p', { class: 'note' }, s.note) : null, goTo(spot, s.kind === 'waypoint' ? s.name : undefined), s.kind === 'waypoint' ? h('div', { class: 'row' }, btn('Edit waypoint', () => { popup?.remove(); editWaypoint(s); }), btn('Share', () => { popup?.remove(); share([s], s.name); }, { icon: 'export' })) : null);
-  if (f.source === 'poi') { // symbols at a camp sit on top of each other until you zoom right in
-    const others = [...new Set(near(['poi']).filter((x) => x.properties.kind !== f.properties.kind).map((x) => x.properties.name || POI_KINDS[x.properties.kind].name))];
+  if (s) return pop(spot, h('h3', null, s.name), s.kind === 'waypoint' && wpAbout(s) ? h('p', { class: 'muted' }, wpAbout(s)) : null, s.note ? h('p', { class: 'note' }, s.note) : null, photoStrip(s), goTo(spot, s.kind === 'waypoint' ? s.name : undefined), s.kind === 'waypoint' ? h('div', { class: 'row' }, btn('Edit waypoint', () => { popup?.remove(); editWaypoint(s); }), btn('Share', () => { popup?.remove(); share([s], s.name); }, { icon: 'export' })) : null);
+  if (f.source === 'poi' || f.source === 'poi-minor') { // symbols at a camp sit on top of each other until you zoom right in
+    const others = [...new Set(near(['poi', 'poi-minor']).filter((x) => x.properties.kind !== f.properties.kind).map((x) => x.properties.name || POI_KINDS[x.properties.kind].name))];
     return pop(spot, ...infoNodes(poiInfo(f.properties)), others.length ? h('p', { class: 'muted' }, `Close by: ${others.slice(0, 5).join(', ')}`) : null, goTo(spot, f.properties.name || POI_KINDS[f.properties.kind].name));
   }
   if (f.geometry.type === 'Point') return pop(spot, ...infoNodes(overlayById(f.source)!.info(f.properties)), goTo(spot));
@@ -676,9 +805,11 @@ map.on('click', async (e) => {
   for (const x of [f, ...map.queryRenderedFeatures(e.point, { layers: CLICKABLE.filter((l) => l !== 'bc_land-crown' && overlayById(l)?.geom === 'fill') })]) { const i = x.layer.id === 'bc_land-crown' ? await crownInfo(at) : overlayById(x.source)!.info(x.properties); if (!seen.has(i.title) && all.length < 4) { seen.add(i.title); all.push(i); } }
   pop(spot, ...all.flatMap(infoNodes), goTo(spot));
 });
+async function newWaypoint(at: number[]) { const s = await waypointForm({ id: uid(), kind: 'waypoint', name: '', created: Date.now(), visible: true, coords: [at] }); if (s) await putWaypoint(s); }
 async function spotMenu(at: LngLat) {
+  if (S.tool) return;
   const where = `${at[1].toFixed(5)}, ${at[0].toFixed(5)}`, el = h('p', { class: 'muted' }, '…');
-  pop(at, h('h3', null, where), el, goTo(at), h('div', { class: 'row' }, btn('Drop waypoint', async () => { popup?.remove(); const s = await waypointForm({ id: uid(), kind: 'waypoint', name: '', created: Date.now(), visible: true, coords: [at] }); if (s) await putWaypoint(s); }), btn('Rules here', () => { popup?.remove(); openRules(at); }, { icon: 'rules' }), at[0] < -122 && at[1] < 56 && btn('Tides', () => { popup?.remove(); tideDialog(at); }), btn('Copy', () => navigator.clipboard?.writeText(where).then(() => toast('Coordinates copied.')))));
+  pop(at, h('h3', null, where), el, goTo(at), h('div', { class: 'row' }, btn('Drop waypoint', () => { popup?.remove(); newWaypoint(at); }, { icon: 'flag' }), btn('Rules here', () => { popup?.remove(); openRules(at); }, { icon: 'rules' }), at[0] < -122 && at[1] < 56 && btn('Tides', () => { popup?.remove(); tideDialog(at); }), btn('Wind', () => { popup?.remove(); openWind(at); }, { icon: 'wind' }), btn('Measure', () => { popup?.remove(); setTool({ kind: 'measure', pts: [at] }); }, { icon: 'ruler' }), btn('Copy', () => navigator.clipboard?.writeText(where).then(() => toast('Coordinates copied.')))));
   const e = await call('elevation', { at }).catch(() => NaN); el.textContent = Number.isFinite(e) ? `${mtr(e)} elevation` : 'Elevation not available here offline';
 }
 map.on('contextmenu', (e) => spotMenu([e.lngLat.lng, e.lngLat.lat]));
@@ -686,6 +817,36 @@ let hold = 0; map.on('touchstart', (e) => { clearTimeout(hold); if (e.points.len
 map.on('mousemove', (e) => { if (!S.drawing && map.isStyleLoaded()) map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, { layers: CLICKABLE.filter((l) => !/^(bc|ab)_land/.test(l)) }).length ? 'pointer' : ''; });
 map.on('dragstart', () => { S.track = false; locateB.classList.remove('on'); });
 let mv = 0; map.on('moveend', () => { clearTimeout(mv); mv = window.setTimeout(() => { const c = map.getCenter(); kvSet('view', { center: [c.lng, c.lat], zoom: map.getZoom() }); refreshOverlays(); if (S.tab === 'offline' && S.open && !S.dl) render(); }, 350); });
+
+// ---------- measuring and wind ----------
+let popIn = 0;
+function setTool(t: Tool | null) {
+  if (t && !S.tool) { popup?.remove(); S.drawing = false; if (phone()) S.open = false; render(); } S.tool = t; mapEl.classList.toggle('drawing', S.drawing || t?.kind === 'measure'); rulerB.classList.toggle('on', t?.kind === 'measure');
+  settle(); drawTool(); drawHud();
+}
+function drawTool() {
+  const t = S.tool, pt = (c: LngLat): GeoJSON.Feature => ({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: c } }); toolBar.hidden = !t; windPin?.remove(); windPin = undefined;
+  const p = t?.kind === 'measure' ? t.pts : []; setData(map, 'measure', [...(p.length > 2 ? [{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[...p, p[0]]] } } as GeoJSON.Feature] : []), ...(p.length > 1 ? [line(p, {})] : []), ...p.map(pt)]);
+  if (t?.kind !== 'wind') setData(map, 'wind', []); if (!t) return toolBar.replaceChildren();
+  if (t.kind === 'measure') {
+    const back = p.length > 2 ? dist(p[p.length - 1], p[0]) : 0, m = lineLength(p);
+    return toolBar.replaceChildren(h('div', { class: 'stats', role: 'status' }, p.length < 2 ? h('p', null, p.length ? 'Tap the next point.' : 'Tap the map to start measuring.') : [stat(km(m), 'distance'), ...(p.length > 2 ? [stat(area(ringArea(p)), 'area inside'), stat(km(m + back), 'all the way round')] : [])]), p.length > 1 ? h('small', null, 'Straight lines on a flat map. Hills and bends make the real distance longer.') : '',
+      h('div', { class: 'row' }, btn('Undo', () => setTool({ kind: 'measure', pts: p.slice(0, -1) }), { icon: 'undo', disabled: !p.length }), btn('Clear', () => setTool({ kind: 'measure', pts: [] }), { icon: 'trash', disabled: !p.length }), btn('Done', () => setTool(null), { class: 'pri' })));
+  }
+  windPin = new ml.Marker({ color: '#9a3412' }).setLngLat(t.at).addTo(map); const hours = t.wind ? ahead(t.wind) : [], x = hours[t.i], when = h('b', null), text = h('span', null), far = t.wind ? dist(t.wind.at, t.at) : 0, age = t.wind ? Date.now() - t.wind.fetched : 0;
+  const show = (i: number) => { const q = hours[i]; t.i = i; if (!q) return; when.textContent = i ? new Date(q.t).toLocaleString(undefined, { weekday: 'short', hour: 'numeric' }) : 'Now'; text.textContent = `${q.speed < 2 ? 'Calm' : `From the ${compass(q.from)}, ${Math.round(q.speed)} km/h`}, gusts ${Math.round(q.gust)}`; arrow.style.rotate = `${q.from + 180}deg`; setData(map, 'wind', q.speed < 2 ? [] : [cone(t.at, q)]); };
+  const arrow = icon('arrow'); arrow.classList.add('arrow');
+  toolBar.replaceChildren(...(x ? [h('div', { class: 'blow', role: 'status' }, arrow, h('div', null, when, text)), h('input', { type: 'range', min: 0, max: hours.length - 1, step: 1, value: String(t.i), 'aria-label': 'Hour', oninput: (e: Event) => show(+(e.target as HTMLInputElement).value) }),
+    h('small', null, `The shaded cone is where your scent is likely to drift. This is a forecast for the wider area${far > 2000 ? `, from a spot ${km(far)} away` : ''}, checked ${ago(t.wind!.fetched)}. Valleys, slopes and time of day bend the real wind, so check it on site.`), age > 432e5 && h('p', { class: 'err' }, icon('warn'), 'This forecast is old. Connect to get a new one.')]
+    : [h('p', { role: 'status', class: t.err ? 'err' : 'muted' }, t.err ? icon('warn') : null, t.err ?? 'Getting the wind forecast…')]).filter((k): k is HTMLElement => !!k), h('div', { class: 'row' }, h('small', { class: 'gap' }, 'Tap the map to move it.'), btn('Done', () => setTool(null), { class: 'pri' })));
+  show(t.i);
+}
+let windPin: ml.Marker | undefined;
+async function openWind(at: LngLat) {
+  const id = ++popIn, was = S.tool?.kind === 'wind' ? S.tool : null, hour = was?.wind && ahead(was.wind)[was.i]?.t; setData(map, 'wind', []); setTool({ kind: 'wind', at, i: 0 }); if (!was) map.easeTo({ center: at, zoom: Math.max(map.getZoom(), 13), offset: [0, -90] });
+  const got = await windAt(at).then((wind) => ({ wind }), (e) => ({ err: e instanceof TypeError || (e as Error).name === 'TimeoutError' ? "The weather service can't be reached. Check your connection." : (e as Error).message }));
+  if (id !== popIn || S.tool?.kind !== 'wind') return; const i = 'wind' in got && hour ? Math.max(0, ahead(got.wind).findIndex((h) => h.t === hour)) : 0; setTool({ kind: 'wind', at, i, ...got });
+}
 
 // ---------- search ----------
 let sq = 0;
@@ -721,31 +882,56 @@ function locate() { S.track = !S.track || !gps.fix; locateB.classList.toggle('on
 async function toggleRec() {
   if (!gps.rec) { gps.record(); S.track = true; if (innerWidth < 800 && S.open) { S.open = false; render(); } /* the panel would cover the distance and time */ locateB.classList.add('on'); if (!native) toast('Recording. Keep the screen on: browsers stop GPS when the screen locks.'); return drawHud(); }
   const name = await ask('Finish this track?', 'Save track', `Track ${new Date(gps.rec.start).toLocaleDateString()}`, 'Cancel keeps recording.'); if (!name) return;
-  const r = await gps.finish(); setData(map, 'rec', []); drawHud(); if (!r || r.coords.length < 2) return toast('Too short to save: no movement was recorded.');
+  const r = await gps.finish(); setData(map, 'rec', []); drawHud(); settle(); if (!r || r.coords.length < 2) return toast('Too short to save: no movement was recorded.');
   await put({ id: uid(), kind: 'track', name, created: r.start, visible: true, coords: r.coords, times: r.times, stats: { distance: r.distance, ...gainLoss(r.coords.map((c) => c[2] ?? NaN), 8), time: (r.times[r.times.length - 1] - r.times[0]) / 1000 } }); toast('Track saved.');
 }
 function startFollow(c: number[][], time: number, cues: RouteResult['cues'], name: string) { S.follow = new Follower(c, time, cues); S.followName = name; guide = null; spoken = -1; S.drawing = false; S.track = true; locateB.classList.add('on'); if (innerWidth < 800) S.open = false; gps.start(); gps.wake(); fit(boundsOf(c)); drawHud(); render(); }
-function stopFollow() { S.follow = null; guide = null; if (!gps.rec || native) gps.sleep(); drawHud(); }
+function stopFollow() { S.follow = null; guide = null; if (!gps.rec || native) gps.sleep(); drawHud(); settle(); }
+/** What to go back to after the bright sun colours. */
+let before: Look = 'auto';
+/** Brings the small panel back on a phone once nothing else needs the space. */
+function settle() { if (phone() && !S.open && !gps.rec && !S.follow && !S.tool) { openTab(S.tab, 'peek'); render(); } }
 function drawHud() {
-  const f = gps.fix, r = gps.rec, F = S.follow; recB.classList.toggle('on', !!r); recB.setAttribute('aria-label', r ? 'Stop recording' : 'Record a track'); hud.hidden = !r && !F; if (hud.hidden) return hud.replaceChildren();
+  const f = gps.fix, r = gps.rec, F = S.follow; recB.classList.toggle('on', !!r); recB.setAttribute('aria-label', r ? 'Stop recording' : 'Record a track'); hud.hidden = (!r && !F) || !!S.tool; document.body.classList.toggle('busy', !!r || !!F); if (!r && !F) S.big = false; hud.classList.toggle('big', S.big); if (hud.hidden) return hud.replaceChildren();
   hud.replaceChildren(...[F && h('div', { class: F.offRoute ? 'guide off' : 'guide' }, h('div', null, h('b', null, !f ? 'Waiting for GPS…' : F.offRoute ? `Off route by ${km(F.away)}` : guide?.next ? guide.next.text : `Following ${S.followName}`), h('small', null, f && !F.offRoute && guide?.next ? `in ${km(guide.next.dist - F.along)}` : '')),
     iconBtn(S.voice ? 'Mute voice' : 'Unmute voice', S.voice ? 'sound' : 'mute', () => { S.voice = !S.voice; kvSet('voice', S.voice); toast(S.voice ? 'Voice on' : 'Voice off'); drawHud(); }), iconBtn('Stop following', 'close', stopFollow)),
-  h('div', { class: 'stats' }, F && guide && stat(km(guide.left), 'to go'), F && guide && F.time > 0 && stat(dur(guide.timeLeft), 'time left'), r && stat(km(r.distance), 'recorded'), r && stat(dur((Date.now() - r.start) / 1000), 'elapsed'), f && stat(`${(f.speed * 3.600).toFixed(1)} km/h`, 'speed'), f?.ele !== undefined && stat(mtr(f.ele), 'elevation'))].filter((x): x is HTMLElement => !!x));
+  h('div', { class: 'stats' }, F && guide && stat(km(guide.left), 'to go'), F && guide && F.time > 0 && stat(dur(guide.timeLeft), 'time left'), r && stat(km(r.distance), 'recorded'), r && stat(dur((Date.now() - r.start) / 1000), 'elapsed'), f && stat(`${(f.speed * 3.600).toFixed(1)} km/h`, 'speed'), f?.ele !== undefined && stat(mtr(f.ele), 'elevation')),
+  h('div', { class: 'row' }, r && btn('Finish', toggleRec, { class: 'stop', icon: 'stop' }), f && btn('Waypoint', () => newWaypoint(f.ele === undefined ? f.at : [...f.at, f.ele]), { icon: 'flag' }), h('span', { class: 'gap' }),
+    iconBtn(S.look === 'sun' ? 'Normal colours' : 'Colours for bright sun', S.look === 'sun' ? 'moon' : 'sun', () => { if (S.look === 'sun') setLook(before); else { before = S.look; setLook('sun'); } }), iconBtn(S.big ? 'Show the map' : 'Large numbers', S.big ? 'down' : 'up', () => { S.big = !S.big; drawHud(); }))].filter((x): x is HTMLElement => !!x));
 }
 setInterval(() => { if (gps.rec) drawHud(); }, 15000);
 
 // ---------- start ----------
 const online = () => { net.textContent = navigator.onLine ? '' : 'Offline'; net.hidden = navigator.onLine; }; addEventListener('online', () => { online(); refreshOverlays(); }); addEventListener('offline', online); online(); render();
+map.once('style.load', () => { drawTheme(); applyLayers(map, S.layers); });
 map.on('load', async () => { if (innerWidth < 800) mapEl.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'); applyLayers(map, S.layers); drawSaved(); drawRegions(); tidesChanged(); await refreshOverlays(); if (S.plan.points.length) replan(); if (await gps.resume()) { toast('Recording resumed.'); drawHud(); } });
+// ---------- first run ----------
+/** Three short steps for somebody new: what they do, where they go, and a map to take along. */
+function welcome() {
+  let where: Major | undefined; const body = h('div', { class: 'steps3' }), d = h('dialog', { class: 'wide welcome' }, body) as HTMLDialogElement;
+  const step = (n: number, title: string, text: string, ...kids: (HTMLElement | null | false)[]) => { body.replaceChildren(h('small', null, `Step ${n} of 3`), h('h2', { tabindex: -1 }, title), h('p', { class: 'muted' }, text), ...kids.filter((k): k is HTMLElement => !!k)); body.querySelector('h2')!.focus(); };
+  const one = () => step(1, 'What do you do most?', 'This sets up the map. You can switch any time in Layers.', h('div', { class: 'picks' }, MODES.map((m) => h('button', { type: 'button', onclick: () => { Object.assign(S.layers, withMode(S.layers, m)); kvSet('layers', S.layers); useMode(m); applyLayers(map, S.layers); refreshOverlays(); render(); two(); } }, icon(m.icon), h('span', null, h('b', null, m.name), h('small', null, m.about))))), h('div', { class: 'row end' }, btn('Skip', () => d.close())));
+  const two = () => { const pick = h('select', { 'aria-label': 'Region' }, h('option', { value: '' }, 'Choose a region'), (['BC', 'Alberta'] as const).map((p) => h('optgroup', { label: p }, MAJORS.filter((m) => m.prov === p && !m.whole).map((m) => h('option', { value: m.id }, m.name))))) as HTMLSelectElement; if (where) pick.value = where.id;
+    step(2, 'Where do you usually go?', 'The map opens there.', pick, h('div', { class: 'row end' }, btn('Back', one), btn('Next', () => { where = MAJORS.find((m) => m.id === pick.value); if (where) fit(where.bbox); three(); }, { class: 'pri' }))); };
+  const three = async () => {
+    const i = where && (await netIndex().catch(() => null)), size = where && i ? `about ${mb(netSize(i, where.bbox).bytes + estimate(where.bbox, false, majorZoom(where)).bytes)}` : '', later = !native && !installed() && (TRIAL || /Android|iPhone|iPad/.test(navigator.userAgent)); // the installed copy keeps its own maps on some phones
+    step(3, 'Take the map with you', 'Saved areas give you the map, trails and route planning with no signal.' + (TRIAL ? '' : ' Rules and zones are already in the app.'), where && !later ? h('p', null, `Save ${where.name} now? It is ${size || 'a large download'}, so use Wi-Fi and keep the app open until it finishes.`) : h('p', null, later ? (TRIAL ? 'This trial needs a signal. The Offline tab shows how to get the Android app, or save this one.' : 'Install the app first, then save your areas in it. The Offline tab shows how.') : 'Open the Offline tab when you know where you are going.'),
+      h('p', { class: 'muted' }, 'Press and hold the map any time to drop a waypoint, check the rules, measure or see the wind.'), h('div', { class: 'row end' }, btn('Back', two), where && !later && btn('Not now', () => d.close()), where && !later ? btn('Save it', () => { d.close(); openTab('offline'); saveMajor(where!); }, { class: 'pri', icon: 'offline' }) : btn('Start', () => d.close(), { class: 'pri' })));
+  };
+  d.addEventListener('close', () => { d.remove(); kvSet('welcomed', true); }); document.body.append(d); d.showModal(); one();
+}
+if (!(await kvGet('welcomed', false))) { if (S.regions.length || S.saved.length || S.plan.points.length || (await kvGet('view', null))) await kvSet('welcomed', true); else welcome(); }
 // ---------- Android app ----------
 if (native) {
   const open = () => { const t = native!.incoming(); if (t) importFiles([new File([t], 'That file')]); };
   onNative('file', open); map.once('load', open);
-  onNative('saved', () => toast('File saved.')); onNative('unsaved', () => toast("The file couldn't be saved.")); onNative('noapp', () => toast('No app on this phone can open that.'));
+  onNative('saved', () => { toast('File saved.'); afterSave?.(); afterSave = null; }); onNative('unsaved', () => (afterSave = null, toast("The file couldn't be saved."))); onNative('noapp', () => toast('No app on this phone can open that.'));
   onNative('back', () => {
     const d = [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].pop(); if (d) { d.close(); return true; }
     if (!searchOut.hidden) { searchOut.hidden = true; return true; } if (popup?.isOpen()) { popup.remove(); return true; }
-    if (S.drawing) { S.drawing = false; render(); return true; } if (S.open && innerWidth < 800) { S.open = false; render(); return true; } return false;
+    if (S.drawing) { S.drawing = false; render(); return true; } if (S.tool) { setTool(null); return true; } if (S.big) { S.big = false; drawHud(); return true; }
+    if (phone() && S.open && S.size !== 'peek') { setSize('peek'); return true; } if (phone() && S.open && S.tab !== 'plan') { openTab('plan', 'peek'); render(); return true; } return false;
   });
 }
+if (TRIAL) trialBar(toast, () => { openTab('offline'); render(); });
 startInstall(() => { if (S.tab === 'offline' || S.tab === 'plan') render(); });

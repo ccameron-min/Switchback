@@ -35,8 +35,9 @@ public class SharedFiles extends ContentProvider {
     }
 
     @Override public ParcelFileDescriptor openFile(Uri u, String mode) throws FileNotFoundException {
-        if (!"r".equals(mode)) throw new FileNotFoundException("Read only");
-        return ParcelFileDescriptor.open(file(u), ParcelFileDescriptor.MODE_READ_ONLY);
+        // only the camera app gets to write, and only to the empty photo made for it
+        if (!"r".equals(mode) && !String.valueOf(u.getLastPathSegment()).matches("photo-\\d+\\.jpg")) throw new FileNotFoundException("Read only");
+        return ParcelFileDescriptor.open(file(u), ParcelFileDescriptor.parseMode(mode));
     }
 
     @Override public Cursor query(Uri u, String[] want, String s, String[] a, String o) {
@@ -53,7 +54,7 @@ public class SharedFiles extends ContentProvider {
 
     @Override public String getType(Uri u) {
         String n = String.valueOf(u.getLastPathSegment());
-        return n.endsWith(".gpx") ? "application/gpx+xml" : n.endsWith(".pdf") ? "application/pdf" : "application/octet-stream";
+        return n.endsWith(".gpx") ? "application/gpx+xml" : n.endsWith(".pdf") ? "application/pdf" : n.endsWith(".jpg") ? "image/jpeg" : "application/octet-stream";
     }
 
     @Override public boolean onCreate() { return true; }

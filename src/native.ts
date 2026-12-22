@@ -8,6 +8,7 @@ interface Bridge {
   /** recorded positions, one a line, from this place in the file on */ fixes(id: string, from: number): string;
   awake(on: boolean): void; say(text: string): void; copy(text: string): void; shareText(title: string, text: string): void;
   shareFile(name: string, type: string, base64: string): boolean; openFile(name: string, type: string, base64: string): boolean; saveFile(name: string, type: string, base64: string): void;
+  /** big files go over in pieces: `first` starts a new one, and `saveParts` asks where to put it */ savePart(base64: string, first: boolean): boolean; saveParts(name: string, type: string): void;
   /** a GPX file opened from another app, once */ incoming(): string;
 }
 export const native = ((globalThis as { SwitchbackAndroid?: Bridge }).SwitchbackAndroid) ?? null;
@@ -32,3 +33,11 @@ export function parseFixes(text: string): RawFix[] {
 export const base64 = (b: Blob) => new Promise<string>((ok, no) => {
   const r = new FileReader(); r.onload = () => ok(String(r.result).slice(String(r.result).indexOf(',') + 1)); r.onerror = () => no(r.error); r.readAsDataURL(b);
 });
+export const unbase64 = (s: string): ArrayBuffer => { const b = atob(s), a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a.buffer; };
+const PIECE = 3e6; // divisible by 3, so each piece is whole base64
+/** Saves a file where the person chooses, or to a browser's downloads. */
+export async function saveBlob(name: string, b: Blob): Promise<void> {
+  if (!native) { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return; }
+  const type = b.type || 'application/octet-stream'; if (b.size <= PIECE) return native.saveFile(name, type, await base64(b));
+  for (let i = 0; i < b.size; i += PIECE) if (!native.savePart(await base64(b.slice(i, i + PIECE)), i === 0)) throw new Error('there is not enough free space.'); native.saveParts(name, type);
+}

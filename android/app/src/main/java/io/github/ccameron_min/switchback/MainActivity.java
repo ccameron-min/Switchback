@@ -14,6 +14,7 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.speech.tts.TextToSpeech;
 import android.util.Base64;
 import android.util.Log;
@@ -32,6 +33,9 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -48,7 +52,7 @@ public class MainActivity extends Activity {
     /** An address Google reserves for files inside an app. It never goes out to the network. */
     private static final String HOST = "appassets.androidplatform.net", HOME = "https://" + HOST + "/index.html", TAG = "Switchback";
     private static final String DFO = "https://www.pac.dfo-mpo.gc.ca/fm-gp/rec/";
-    private static final int ASK_RECORD = 1, ASK_LOCATE = 2, PICK_FILE = 3, SAVE_FILE = 4, MAX_IMPORT = 50_000_000;
+    private static final int ASK_RECORD = 1, ASK_LOCATE = 2, PICK_FILE = 3, SAVE_FILE = 4, TAKE_PHOTO = 5, SAVE_PARTS = 6, MAX_IMPORT = 50_000_000;
     private static final Map<String, String> TYPES = new HashMap<>();
     static {
         String[] t = { "html", "text/html", "js", "text/javascript", "mjs", "text/javascript", "css", "text/css", "json", "application/json",
@@ -62,6 +66,7 @@ public class MainActivity extends Activity {
     private String recordId;
     private volatile String incoming;
     private byte[] toSave;
+    private Uri shot;
     private ValueCallback<Uri[]> picked;
     private GeolocationPermissions.Callback locate;
     private final Runnable fixed = () -> runOnUiThread(() -> event("fix"));
@@ -196,8 +201,11 @@ public class MainActivity extends Activity {
         @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
             if (picked != null) picked.onReceiveValue(null);
             picked = cb;
+            String[] types = p.getAcceptTypes();
+            boolean photos = types != null && types.length > 0 && types[0].startsWith("image/");
+            if (photos && p.isCaptureEnabled()) return camera();
             // phones rarely know the type of a GPX file, so a filter would hide them
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(photos ? "image/*" : "*/*")
                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
             try {
                 startActivityForResult(i, PICK_FILE);
@@ -206,6 +214,23 @@ public class MainActivity extends Activity {
                 picked = null;
                 return false;
             }
+        }
+    }
+
+    /** Opens the phone's own camera app, which writes the photo into a file of ours. That way no camera permission is needed. */
+    private boolean camera() {
+        try {
+            shot = SharedFiles.put(this, "photo-" + System.currentTimeMillis() + ".jpg", new byte[0]);
+            Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, shot)
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            i.setClipData(ClipData.newRawUri("photo", shot));
+            startActivityForResult(i, TAKE_PHOTO);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "No camera", e);
+            picked = null;
+            event("noapp");
+            return false;
         }
     }
 
@@ -245,6 +270,23 @@ public class MainActivity extends Activity {
             picked.onReceiveValue(out.isEmpty() ? null : out.toArray(new Uri[0]));
             picked = null;
         }
+        if (code == TAKE_PHOTO && picked != null) {
+            picked.onReceiveValue(result == RESULT_OK && shot != null ? new Uri[] { shot } : null);
+            picked = null;
+            shot = null;
+        }
+        if (code == SAVE_PARTS) {
+            File f = parts();
+            if (result == RESULT_OK && data != null && data.getData() != null) try (InputStream in = new FileInputStream(f); OutputStream o = getContentResolver().openOutputStream(data.getData(), "wt")) {
+                byte[] buf = new byte[65536];
+                for (int n; (n = in.read(buf)) > 0;) o.write(buf, 0, n);
+                event("saved");
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "File not saved", e);
+                event("unsaved");
+            }
+            f.delete();
+        }
         if (code == SAVE_FILE) {
             byte[] b = toSave;
             toSave = null;
@@ -276,6 +318,8 @@ public class MainActivity extends Activity {
             Log.w(TAG, "File not read", e);
         }
     }
+
+    private File parts() { return new File(getCacheDir(), "save.part"); }
 
     private void open(Intent i) {
         try { startActivity(i); } catch (ActivityNotFoundException e) { event("noapp"); }
@@ -349,6 +393,24 @@ public class MainActivity extends Activity {
                     startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE, name), SAVE_FILE);
                 } catch (ActivityNotFoundException e) {
                     toSave = null;
+                    event("unsaved");
+                }
+            });
+        }
+        @JavascriptInterface public boolean savePart(String base64, boolean first) {
+            try (FileOutputStream o = new FileOutputStream(parts(), !first)) {
+                o.write(Base64.decode(base64, Base64.DEFAULT));
+                return true;
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "Part not kept", e);
+                return false;
+            }
+        }
+        @JavascriptInterface public void saveParts(String name, String type) {
+            runOnUiThread(() -> {
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE, name), SAVE_PARTS);
+                } catch (ActivityNotFoundException e) {
                     event("unsaved");
                 }
             });

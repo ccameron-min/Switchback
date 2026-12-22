@@ -1,7 +1,7 @@
 {
   "name": "backcountry-maps",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "test": "vitest run",
     "licences": "node scripts/licences.mjs",
     "build": "node scripts/licences.mjs && tsc --noEmit && vite build",
+    "build:trial": "node scripts/licences.mjs && tsc --noEmit && vite build --mode trial",
     "preview": "vite preview",
     "zones": "node scripts/snapshot.mjs",
     "places": "node scripts/places.mjs",

@@ -48,6 +48,7 @@ const FRESH = 3 * 36e5; interface Kept { at: number; area: SaltArea }
 /** Netlify's link to the fisheries site drops more than half of requests at random, within a second, so ask again a few times. */
 export const freshPage = (page: number, tries?: number, wait?: number) => fromDfo(`dfo/a-s${page}-eng.html`, tries, wait);
 async function fromDfo(path: string, tries = 8, wait = 1500): Promise<string> {
+  if (__TRIAL__) throw new Error('The trial is on a host that cannot pass requests on, so it shows the copy it came with');
   for (let i = 1; ; i++) {
     const r = await fetch(path, { signal: AbortSignal.timeout(25000) }); if (r.ok) return r.text();
     if (r.status < 500 || i >= tries) throw new Error(String(r.status)); await new Promise((f) => setTimeout(f, wait));

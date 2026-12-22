@@ -2,6 +2,10 @@
 
 Offline-first maps and routing for backpacking, 4x4ing and travel in BC and Alberta. There is no server: everything runs on your device, and saved areas stay there. It runs in a browser, or as an Android app that also records tracks with the screen off.
 
+- **Try it in a browser:** https://ccameron-min.github.io/Switchback/
+- **Get the Android app:** https://github.com/ccameron-min/Switchback/releases/latest
+- **Report a problem or suggest something:** https://github.com/ccameron-min/Switchback/issues
+
 ```
 npm install
 npm run build
@@ -13,7 +17,13 @@ npm run closures -- FOLDER   # rebuild BC no-hunting and no-shooting areas from 
 npm run zones       # refresh the built-in zone boundaries from the official servers, then rebuild
 ```
 
-The web version is hosted on Netlify's free plan, for development and testing. Its address is kept out of this page so that traffic stays within the plan's limits, and the plan adds a "Powered by Netlify" badge. Only the contents of `dist/` are uploaded. Phones pick up a new version the next time the app is opened online, and show an update button. Anyone with the link can open the app, and search engines are asked not to list it.
+The public trial is on GitHub Pages. `npm run build:trial` makes it in `dist-trial/`, and `.github/workflows/trial.yml` publishes it on every push to `main`. It differs from the app in `src/trial.ts`:
+
+- It loads only what is looked at. The app itself is saved for offline use only when somebody asks, or once it is on a home screen.
+- BC's no-hunting and no-shooting areas are left out until the province agrees to them, and the Rules tab says so.
+- Salmon and saltwater limits are the copy that shipped, with its date, because GitHub Pages can't pass requests on to the federal site.
+
+The full web version is hosted on Netlify's free plan, for development and testing. Its address is kept out of this page so that traffic stays within the plan's limits, and the plan adds a "Powered by Netlify" badge. Only the contents of `dist/` are uploaded. Phones pick up a new version the next time the app is opened online, and show an update button. Anyone with the link can open the app, and search engines are asked not to list it.
 
 Location and offline install need `https://` or `localhost`. On iPhone, the installed app keeps its own storage, so install it before saving maps.
 
@@ -33,8 +43,9 @@ On Windows, use a folder with a short path, because the Android tools fail on ve
 - It works on Android 8 and later, in a phone's own Android System WebView, so keep that up to date. The map files are inside the app, which makes it about 100 MB.
 - Recording uses Android's GPS directly and writes each position to a file, so it carries on with the screen off or the app swiped away. A notification shows while it runs. It never asks for background location.
 - `src/native.ts` is the web end of the connection and `MainActivity.java` the Android end. `tests/android.test.ts` checks that they match and that the version numbers agree.
-- The app keeps its own storage. To move routes and waypoints from the web version, use Export all there and Import GPX here. Saved map areas have to be downloaded again.
-- Uninstalling the app deletes its maps, routes and tracks, and they are not backed up.
+- The app keeps its own storage. To move everything from the web version, use Back up there and Restore here. Saved map areas have to be downloaded again.
+- Uninstalling the app deletes everything in it. Use Back up in the Saved tab first and keep the file somewhere else. Maps are not in the backup.
+- Photos are taken with the phone's own camera app, so Switchback needs no camera permission.
 
 ### Releases
 
@@ -58,6 +69,11 @@ To make one, bump the version in `package.json` and `android/app/build.gradle`, 
 | `src/closures.ts` | BC no-hunting and no-shooting layers, built by `scripts/closures.py` |
 | `src/places.ts` | Camps, outhouses, cabins, water and other stops, built by `scripts/places.mjs` |
 | `src/waypoints.ts` | Waypoint types, activities and the activity filter |
+| `src/photos.ts` | Waypoint photos: shrunk to 1,600 pixels, which also drops the location stored in them, and kept on the device |
+| `src/backup.ts` | Back up and Restore: one compressed file with waypoints, photos, routes, tracks and settings. Restoring merges and never deletes |
+| `src/wind.ts` | Hunting wind: hourly forecast for a spot, the scent cone, and the last 20 spots kept for offline |
+| `src/modes.ts` | The Hike, 4x4, Hunt, Fish and Winter map modes |
+| `src/trial.ts` | The public trial: its bar, and what it leaves out |
 | `src/trip.ts` | Multi-day trips: splitting a route at overnight stops, suggesting camps, one route per day for sharing |
 | `src/tides.ts` | Tide predictions: fetched on request, saved by station and month |
 | `src/netfiles.ts`, `src/routing/pack.ts` | The hosted road and trail network: which squares a route or area needs, and unpacking them |
@@ -74,7 +90,7 @@ To make one, bump the version in `package.json` and `android/app/build.gradle`, 
 | `src/routing/profiles.ts` | Rules for each activity: what is allowed, how fast, what is preferred |
 | `src/routing/router.ts` | A* routing, snapping, alternatives, loops, warnings, directions |
 | `src/worker.ts` | Runs routing and elevation off the main thread |
-| `src/map.ts` | Map style, contours, slope shading |
+| `src/map.ts` | Map style, day, night and bright sun colours, grouped pins, contours, slope shading |
 | `src/gps.ts` | Recording and route following |
 | `src/sw.js` | Keeps the app itself available offline. Updates only download files that changed |
 | `src/native.ts` | What the Android app adds: recording, sharing, saving files, spoken directions |
@@ -138,7 +154,7 @@ Map lookups go to saved areas first, then recently viewed tiles, then the networ
 | Canadian Hydrographic Service tide predictions | High and low tides at 339 BC stations | Own licence: non-commercial, not for navigation, notice must be shown, data not to be passed on. So none ships with the app and tides are left out of shared files. 3 requests a second, 30 a minute, one month each. Enforced in `tides.ts` |
 | ECCC CPCAD | Parks and protected areas | Open Government Licence - Canada |
 | EOX Sentinel-2 cloudless 2020 | Satellite | Non-commercial only |
-| Open-Meteo, Avalanche Canada | Conditions | Open-Meteo's free tier is non-commercial |
+| Open-Meteo, Avalanche Canada | Conditions, and wind at a spot | Open-Meteo's free tier is non-commercial. Wind lookups round the spot to about 1 km before sending it |
 | Nominatim | Online search | No search-as-you-type, so it only runs on request |
 
 Satellite, Open-Meteo, the tide predictions and possibly others would need replacing or licensing before this became a commercial product.
@@ -174,6 +190,9 @@ The form is in `src/feedback.ts`, opened from the Offline and Rules tabs. The ap
 - Beach sections (`tidal.ts`) cover the West Coast, Juan de Fuca and North Coast trails. West Coast limits are from Parks Canada and Juan de Fuca limits from BC Parks. The two North Coast limits come from hiker guides because BC Parks gives none. Other North Coast beaches have no published limit, so the app shows low tides instead of passable times. Elsewhere the app can only warn where OpenStreetMap marks a path as tidal, which is rare, and areas downloaded before this was added need downloading again for that.
 - Passable times are estimated from the high and low tide with a cosine curve, kept to daylight and lowered by 0.2 m. Against the official 15-minute predictions at four stations for two months, the estimate was within 0.2 m except for a few winter readings, the worst 0.37 m. Swell and storms are not included. Juan de Fuca cut-offs are placed from BC Parks' kilometre figures, so they are approximate.
 - Suggested camps are places mapped within 1 km of the route (2.5 km for vehicles). Bookings, permits and closures are not checked.
+- Wind is a forecast for the wider area. Valleys, slopes and time of day bend the real wind.
+- Measured distances are straight lines on a flat map, so the ground distance is longer.
+- Photos are not included when a waypoint is shared or exported as GPX, only in backups.
 - Turn restrictions are not applied, so it is not a replacement for a city driving app.
 - Straight-line segments ignore climb in their time estimate.
 - Terrain data is roughly 25 m, so slope shading misses small cliffs and rolls.

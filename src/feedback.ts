@@ -17,7 +17,7 @@ export const KINDS: Record<Kind, [string, string, string]> = {
 export interface Draft { kind: Kind; text: string; device: boolean }
 const deviceInfo = () => [`Browser: ${navigator.userAgent}`, `Screen: ${innerWidth} × ${innerHeight}`, `Installed: ${installed() ? 'yes' : 'no'}`];
 /** The whole report, exactly as it is shown and sent. */
-export const report = (d: Draft, info: string[] = deviceInfo()) => [d.text.trim(), '', `App version: ${VERSION}`, ...(d.device ? info : [])].join('\n');
+export const report = (d: Draft, info: string[] = deviceInfo()) => [d.text.trim(), '', `App version: ${VERSION}${__TRIAL__ ? ' (browser trial)' : ''}`, ...(d.device ? info : [])].join('\n');
 export const subject = (d: Draft) => { const first = d.text.trim().split('\n')[0]; return `${KINDS[d.kind][1]}: ${first.length > 70 ? `${first.slice(0, 69)}…` : first}`; };
 export const issueUrl = (page: string, d: Draft, info?: string[]) => `${page}?title=${encodeURIComponent(subject(d))}&body=${encodeURIComponent(report(d, info))}`;
 export const mailUrl = (to: string, d: Draft, info?: string[]) => `mailto:${to}?subject=${encodeURIComponent(`Switchback ${subject(d)}`)}&body=${encodeURIComponent(report(d, info))}`;

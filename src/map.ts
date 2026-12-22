@@ -69,6 +69,13 @@ const halo = { 'text-halo-color': 'rgba(255,255,255,.9)', 'text-halo-width': 1.5
 const tint = (o: { color: string }): any => ['case', ['==', ['get', '_c'], 1], '#c81e1e', o.color];
 const solid: any = ['all', ['!=', ['get', 'surface'], 'unpaved'], ['!', cls('track', 'path', 'ferry', 'rail', 'transit', 'aerialway', 'pier')]];
 
+const single: any = ['!', ['has', 'point_count']];
+/** The numbered circles standing in for a crowd of pins. */
+const group = (id: string, color: string, minzoom: number): any[] => [
+  { id: `${id}-group`, type: 'circle', source: id, minzoom, filter: ['has', 'point_count'], paint: { 'circle-color': ['case', ['==', ['coalesce', ['get', 'shut'], 0], 1], '#b91c1c', color], 'circle-opacity': .82, 'circle-radius': ['step', ['get', 'point_count'], 11, 10, 14, 50, 17], 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.500 } },
+  { id: `${id}-count`, type: 'symbol', source: id, minzoom, filter: ['has', 'point_count'], layout: { 'text-field': ['get', 'point_count_abbreviated'], 'text-font': B, 'text-size': 11, 'text-allow-overlap': true }, paint: { 'text-color': '#fff' } }];
+/** Handy on site but not worth a pin from far away. Water, camps, huts and ranger stations always count as important. */
+export const MINOR = ['toilet', 'cache', 'dump', 'view'];
 function style(): ml.StyleSpecification {
   const v = (id: string, type: string, layer: string, rest: object) => ({ id, type, source: 'base', 'source-layer': layer, ...rest });
   const layers: any[] = [
@@ -99,10 +106,10 @@ function style(): ml.StyleSpecification {
     v('road-dirt', 'line', 'transportation', { minzoom: 9, filter: ['all', ['==', ['get', 'surface'], 'unpaved'], ['!', cls('track', 'path')]], paint: { 'line-color': '#f6e3cf', 'line-width': zw(9, .3, 12, 1, 16, 5), 'line-dasharray': [4, 1] } }),
     v('lift', 'line', 'transportation', { filter: cls('aerialway'), minzoom: 11, paint: { 'line-color': '#444', 'line-width': 1, 'line-dasharray': [8, 3] } }),
     v('border', 'line', 'boundary', { filter: ['<=', ['coalesce', ['get', 'admin_level'], 99], 4], paint: { 'line-color': '#7a5c86', 'line-width': 1.200, 'line-dasharray': [6, 3, 1, 3] } }),
-    { id: 'bc_land-crown', type: 'fill', source: 'bc_wmu', minzoom: LAND_Z0, layout: { visibility: 'none' }, paint: { 'fill-color': OWNERS.crown[0], 'fill-opacity': .17 } }, // everything in BC; parcels draw over it
+    { id: 'bc_land-crown', type: 'fill', source: 'bc_wmu', minzoom: LAND_Z0, layout: { visibility: 'none' }, paint: { 'fill-color': OWNERS.crown[0], 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 8, .12, 13, .08, 16, .04] } }, // everything in BC; parcels draw over it
     ...OVERLAYS.filter((o) => o.tiles).flatMap((o) => { const src = { source: o.id, 'source-layer': 'land', minzoom: LAND_Z0, layout: { visibility: 'none' } }; return [
-      { id: o.id, type: 'fill', ...src, paint: { 'fill-color': o.paint, 'fill-opacity': .38 } },
-      { id: `${o.id}-edge`, type: 'line', ...src, minzoom: 10, paint: { 'line-color': o.paint, 'line-width': zw(10, .4, 13, 1.200, 16, 2.200), 'line-opacity': .85 } }]; }),
+      { id: o.id, type: 'fill', ...src, paint: { 'fill-color': o.paint, 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 8, .26, 12, .18, 14, .1, 16, .05] } },
+      { id: `${o.id}-edge`, type: 'line', ...src, minzoom: 10, paint: { 'line-color': o.paint, 'line-width': zw(10, .4, 12, 1, 14, 2.200, 16, 3), 'line-opacity': .8 } }]; }),
     ...OVERLAYS.filter((o) => o.geom === 'fill' && !o.tiles).flatMap((o) => [
       { id: o.id, type: 'fill', source: o.id, layout: { visibility: 'none' }, paint: { 'fill-color': o.paint ?? tint(o), 'fill-opacity': o.id === 'protected' ? .1 : ['case', ['==', ['get', '_c'], 1], .2, o.file ? .06 : .22] } },
       { id: `${o.id}-edge`, type: 'line', source: o.id, layout: { visibility: 'none' }, paint: { 'line-color': o.paint ?? tint(o), 'line-width': zw(5, .7, 12, 2) } }]),
@@ -120,15 +127,26 @@ function style(): ml.StyleSpecification {
     v('lake-name', 'symbol', 'water_name', { layout: { 'text-field': name, 'text-font': I, 'text-size': 12, 'text-max-width': 7 }, paint: { 'text-color': '#2c6c8f', ...halo } }),
     v('peak', 'symbol', 'mountain_peak', { minzoom: 9, layout: { 'text-field': ['concat', '▲ ', ['coalesce', name, ''], ['case', ['has', 'ele'], ['concat', '\n', ['to-string', ['get', 'ele']], ' m'], '']], 'text-font': R, 'text-size': 11, 'text-max-width': 8, 'symbol-sort-key': ['get', 'rank'] }, paint: { 'text-color': '#4a3b2c', ...halo } }),
     v('place', 'symbol', 'place', { filter: cls('city', 'town', 'village', 'hamlet', 'suburb', 'province', 'state'), layout: { 'text-field': name, 'text-font': B, 'text-max-width': 8, 'symbol-sort-key': ['get', 'rank'], 'text-size': ['match', ['get', 'class'], 'city', 17, 'town', 14, 12] }, paint: { 'text-color': '#1d2a24', ...halo } }),
-    { id: 'poi', type: 'symbol', source: 'poi', minzoom: 10, filter: ['!=', ['get', 'kind'], 'peak'], layout: { 'icon-image': ['concat', 'poi-', ['get', 'kind']], 'icon-size': zw(10, .34, 15, .5), 'symbol-sort-key': ['get', 'rank'], 'icon-overlap': ['step', ['zoom'], 'never', 13, 'always'], 'text-field': ['step', ['zoom'], '', 13, ['get', 'name']], 'text-font': R, 'text-size': 11, 'text-offset': [0, 1.200], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 8 }, paint: { 'text-color': '#22302a', ...halo } },
-    ...OVERLAYS.filter((o) => o.geom === 'point').map((o) => ({ id: o.id, type: 'symbol', source: o.id, minzoom: o.id === 'bc_noshoot_pins' ? 7 : 0, layout: { visibility: 'none', 'icon-image': ['case', ['==', ['get', 'CLOSURE_IND'], 'Y'], 'closed', ...(o.id === 'bc_rec' ? [['>', ['to-number', ['get', 'DEFINED_CAMPSITES'], 0], 0], 'rec-camp', ['in', 'trail', ['downcase', ['coalesce', ['get', 'PROJECT_TYPE'], '']]], 'rec-trail', 'rec-day'] : [o.id])], 'icon-size': .5, 'icon-allow-overlap': o.id !== 'bc_rec',
+    { id: 'poi-minor', type: 'symbol', source: 'poi-minor', minzoom: 12.500, layout: { 'icon-image': ['concat', 'poi-', ['get', 'kind']], 'icon-size': zw(12, .3, 15, .46), 'icon-overlap': ['step', ['zoom'], 'never', 14, 'always'], 'symbol-sort-key': ['get', 'rank'], 'text-field': ['step', ['zoom'], '', 14, ['get', 'name']], 'text-font': R, 'text-size': 11, 'text-offset': [0, 1.200], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 8 }, paint: { 'text-color': '#22302a', ...halo } },
+    ...group('poi', '#3f6b58', 9),
+    { id: 'poi', type: 'symbol', source: 'poi', minzoom: 9, filter: single, layout: { 'icon-image': ['concat', 'poi-', ['get', 'kind']], 'icon-size': zw(10, .34, 15, .5), 'symbol-sort-key': ['get', 'rank'], 'icon-overlap': ['step', ['zoom'], 'never', 13, 'always'], 'text-field': ['step', ['zoom'], '', 13, ['get', 'name']], 'text-font': R, 'text-size': 11, 'text-offset': [0, 1.200], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 8 }, paint: { 'text-color': '#22302a', ...halo } },
+    ...group('bc_rec', '#1d7a46', 0),
+    ...OVERLAYS.filter((o) => o.geom === 'point').map((o) => ({ id: o.id, type: 'symbol', source: o.id, ...(o.id === 'bc_rec' && { filter: single }), minzoom: o.id === 'bc_noshoot_pins' ? 7 : 0, layout: { visibility: 'none', 'icon-image': ['case', ['==', ['get', 'CLOSURE_IND'], 'Y'], 'closed', ...(o.id === 'bc_rec' ? [['>', ['to-number', ['get', 'DEFINED_CAMPSITES'], 0], 0], 'rec-camp', ['in', 'trail', ['downcase', ['coalesce', ['get', 'PROJECT_TYPE'], '']]], 'rec-trail', 'rec-day'] : [o.id])], 'icon-size': .5, 'icon-allow-overlap': o.id !== 'bc_rec',
       'text-field': ['step', ['zoom'], '', 12, ['coalesce', ['get', 'PROJECT_NAME'], ['get', 'ALERT_TYPE'], ['get', 'INCIDENT_NAME'], ['get', 'name'], '']], 'text-font': B, 'text-size': 11, 'text-offset': [0, 1.300], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 8 }, paint: { 'text-color': o.color, ...halo } })),
     { id: 'saved-point', type: 'symbol', source: 'saved', filter: ['==', ['geometry-type'], 'Point'], layout: { 'icon-image': ['coalesce', ['get', 'icon'], 'waypoint'], 'icon-size': .55, 'icon-allow-overlap': true, 'text-field': ['get', 'name'], 'text-font': B, 'text-size': 12, 'text-offset': [0, 1.300], 'text-anchor': 'top', 'text-optional': true }, paint: { 'text-color': '#5b2a7a', ...halo } },
+    { id: 'wind', type: 'fill', source: 'wind', paint: { 'fill-color': '#f97316', 'fill-opacity': .38 } },
+    { id: 'wind-edge', type: 'line', source: 'wind', paint: { 'line-color': '#9a3412', 'line-width': 2 } },
+    { id: 'measure-fill', type: 'fill', source: 'measure', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#0ea5e9', 'fill-opacity': .18 } },
+    { id: 'measure-case', type: 'line', source: 'measure', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': '#fff', 'line-width': 6 } },
+    { id: 'measure', type: 'line', source: 'measure', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': '#0369a1', 'line-width': 3 } },
+    { id: 'measure-dot', type: 'circle', source: 'measure', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 6, 'circle-color': '#0369a1', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.500 } },
     { id: 'me-acc', type: 'fill', source: 'me', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#1a73e8', 'fill-opacity': .12 } },
     { id: 'me', type: 'circle', source: 'me', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 8, 'circle-color': '#1a73e8', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } },
     { id: 'hover', type: 'circle', source: 'hover', paint: { 'circle-radius': 6, 'circle-color': '#fff', 'circle-stroke-color': '#d0156b', 'circle-stroke-width': 3 } },
   ];
-  const gj = (id: string, attribution?: string) => [id, { type: 'geojson', data: FC(), ...(attribution ? { attribution } : {}) }];
+  // crowded pins are drawn as one numbered circle until there is room for them. A red circle has a closed site in it.
+  const crowd: Record<string, object> = { poi: { cluster: true, clusterRadius: 44, clusterMaxZoom: 11, clusterMinPoints: 3 }, bc_rec: { cluster: true, clusterRadius: 44, clusterMaxZoom: 11, clusterMinPoints: 3, clusterProperties: { shut: ['max', ['case', ['==', ['get', 'CLOSURE_IND'], 'Y'], 1, 0]] } } };
+  const gj = (id: string, attribution?: string) => [id, { type: 'geojson', data: FC(), ...crowd[id], ...(attribution ? { attribution } : {}) }];
   return {
     version: 8, glyphs: 'glyph://{fontstack}/{range}', layers,
     sources: {
@@ -138,19 +156,48 @@ function style(): ml.StyleSpecification {
       contours: { type: 'vector', maxzoom: 15, tiles: [dem.contourProtocolUrl({ thresholds: { 10: [100, 500], 12: [40, 200], 13: [20, 100] }, contourLayer: 'contours', elevationKey: 'ele', levelKey: 'level' })], minzoom: 10 },
       topo: { type: 'raster', tiles: ['off://topo/{z}/{x}/{y}'], tileSize: 512, minzoom: 4, maxzoom: 15, attribution: 'Toporama: © Natural Resources Canada' },
       sat: { type: 'raster', tiles: ['off://sat/{z}/{x}/{y}'], tileSize: 256, maxzoom: 15, attribution: '<a href="https://s2maps.eu">Sentinel-2 cloudless</a> by EOX (modified Copernicus Sentinel data 2020), non-commercial use' },
-      ...Object.fromEntries([...OVERLAYS.map((o) => (o.tiles ? [o.id, { type: 'vector', tiles: [`off://${o.tiles}/{z}/{x}/{y}`], minzoom: LAND_Z0, maxzoom: LAND_Z1, bounds: LAND_BOUNDS[o.tiles!], attribution: o.credit }] : gj(o.id, o.credit))), ...['poi', 'saved', 'route', 'rec', 'me', 'hover', 'regions'].map((s) => gj(s))]),
+      ...Object.fromEntries([...OVERLAYS.map((o) => (o.tiles ? [o.id, { type: 'vector', tiles: [`off://${o.tiles}/{z}/{x}/{y}`], minzoom: LAND_Z0, maxzoom: LAND_Z1, bounds: LAND_BOUNDS[o.tiles!], attribution: o.credit }] : gj(o.id, o.credit))), ...['poi', 'poi-minor', 'saved', 'route', 'rec', 'me', 'hover', 'regions', 'measure', 'wind'].map((s) => gj(s))]),
     } as any,
   };
+}
+
+export type Theme = 'day' | 'night' | 'sun';
+type Paints = Record<string, Record<string, unknown>>;
+const width = (id: string, k: number) => ({ 'line-width': zw(11, .8 * k, 16, (id === 'path' ? 2.600 : 3.500) * k) });
+const LOOKS: Record<Exclude<Theme, 'day'>, Paints> = {
+  night: {
+    bg: { 'background-color': '#17201c' }, wood: { 'fill-color': '#1d3026' }, grass: { 'fill-color': '#1f2c24' }, rock: { 'fill-color': '#2a2f30' }, ice: { 'fill-color': '#2c3f49' }, urban: { 'fill-color': '#2a302e' }, water: { 'fill-color': '#16384a' }, river: { 'line-color': '#2f6f8f' }, building: { 'fill-color': '#3b4540' },
+    topo: { 'raster-brightness-max': .5 }, sat: { 'raster-brightness-max': .85 }, hillshade: { 'hillshade-exaggeration': .4, 'hillshade-shadow-color': '#000000', 'hillshade-highlight-color': '#60776b', 'hillshade-accent-color': '#0a100d' }, contour: { 'line-color': '#c0905f', 'line-opacity': .4 },
+    park: { 'line-color': '#6fae6a' }, rail: { 'line-color': '#7c8782' }, ferry: { 'line-color': '#5fa6cf' }, path: { 'line-color': '#8fe0c0' }, track: { 'line-color': '#e0a06a' }, 'road-case': { 'line-color': ['case', ['==', ['get', 'surface'], 'unpaved'], '#d08a50', '#0c1310'] }, 'road-dirt': { 'line-color': '#6b4a2e' },
+    road: { 'line-color': ['match', ['get', 'class'], ['motorway', 'trunk'], '#c98238', 'primary', '#b8974a', ['secondary', 'tertiary'], '#a39c74', '#8a958f'] }, lift: { 'line-color': '#b9c4be' }, border: { 'line-color': '#b79bc4' }, 'saved-line': { 'line-color': ['match', ['get', 'kind'], 'track', '#6ea6ff', '#c792f0'] }, rec: { 'line-color': '#6ea6ff' }, 'region-edge': { 'line-color': '#6fcbb0' },
+  },
+  sun: {
+    bg: { 'background-color': '#ffffff' }, wood: { 'fill-color': '#d9ecca', 'fill-opacity': .8 }, urban: { 'fill-color': '#ece8e0' }, water: { 'fill-color': '#7cc0e4' }, river: { 'line-color': '#1f7fb0' }, hillshade: { 'hillshade-exaggeration': .25 }, contour: { 'line-color': '#7a4210', 'line-opacity': .7 },
+    path: { 'line-color': '#003d2a', ...width('path', 1.500) }, track: { 'line-color': '#6b2c00', ...width('track', 1.400) }, 'road-case': { 'line-color': ['case', ['==', ['get', 'surface'], 'unpaved'], '#6b2c00', '#3a413d'] },
+  },
+};
+const plain = new Map<string, any>();
+/** Recolours the map. Anything a look doesn't mention goes back to its daytime colour. */
+export function applyTheme(m: ml.Map, t: Theme) {
+  if (!ready) return;
+  if (!plain.size) for (const l of style().layers) plain.set(l.id, l); const look = t === 'day' ? {} : LOOKS[t], text = t === 'night' ? { 'text-color': '#eaf2ed', 'text-halo-color': 'rgba(12,20,16,.92)' } : t === 'sun' ? { 'text-color': '#000000', 'text-halo-color': '#ffffff' } : {};
+  for (const [id, l] of plain) {
+    if (!m.getLayer(id)) continue; const words = l.type === 'symbol' && l.paint?.['text-halo-width'], all = { ...LOOKS.night[id], ...LOOKS.sun[id], ...(words && { 'text-color': 1, 'text-halo-color': 1 }) }, want: Record<string, unknown> = { ...(words && text), ...(look as Paints)[id] };
+    for (const p of Object.keys(all)) m.setPaintProperty(id, p as any, p in want ? want[p] : l.paint?.[p]);
+  }
 }
 
 const LAND = ['wood', 'grass', 'rock', 'ice', 'urban', 'water', 'building'];
 export interface Layers { base: 'map' | 'topo' | 'sat'; hillshade: boolean; contours: boolean; slope: boolean; terrain: boolean; poi: boolean; overlays: string[] }
 export const DEFAULT_LAYERS: Layers = { base: 'map', hillshade: true, contours: true, slope: false, terrain: false, poi: true, overlays: ['bc_land', 'ab_area', 'bc_grazing', 'bc_noshoot', 'bc_noshoot_pins', 'bc_fsr', 'bc_rec', 'bc_fsr_safety', 'bc_fires', 'bc_evac'] };
 const rank = (o: { geom: string; tiles?: string }) => (o.geom === 'line' ? 0 : o.tiles ? 2 : 1);
-export const CLICKABLE = ['saved-point', 'poi', ...OVERLAYS.filter((o) => o.geom === 'point').map((o) => o.id), 'saved-line', ...OVERLAYS.filter((o) => o.geom !== 'point').sort((a, b) => rank(a) - rank(b)).map((o) => o.id), 'bc_land-crown'];
+export const CLICKABLE = ['saved-point', 'poi', 'poi-minor', ...OVERLAYS.filter((o) => o.geom === 'point').map((o) => o.id), 'saved-line', ...OVERLAYS.filter((o) => o.geom !== 'point').sort((a, b) => rank(a) - rank(b)).map((o) => o.id), 'bc_land-crown'];
 
+/** The map refuses changes until its style is in, so earlier ones wait: main.ts applies the current state once it is. */
+let ready = false;
 export function createMap(container: HTMLElement, view: { center: [number, number]; zoom: number }) {
   const map = new ml.Map({ container, style: style(), ...view, maxPitch: 75, attributionControl: false, maxZoom: 18, minZoom: 3 });
+  map.once('style.load', () => { ready = true; });
   map.addControl(new ml.AttributionControl({ compact: true }), 'bottom-right');
   map.once('load', () => { const c = container.querySelector('.maplibregl-ctrl-attrib'); c?.classList.remove('maplibregl-compact-show'); c?.removeAttribute('open'); }); // credits stay one tap away instead of covering the map
   map.addControl(new ml.ScaleControl({ maxWidth: 110 }), 'bottom-right');
@@ -163,9 +210,10 @@ export function createMap(container: HTMLElement, view: { center: [number, numbe
 }
 export const setData = (m: ml.Map, id: string, f: GeoJSON.Feature[]) => (m.getSource(id) as ml.GeoJSONSource | undefined)?.setData(FC(f));
 export function applyLayers(m: ml.Map, l: Layers) {
+  if (!ready) return;
   const vis = (id: string, on: boolean) => { if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'); };
   vis('topo', l.base === 'topo'); vis('sat', l.base === 'sat'); for (const id of LAND) vis(id, l.base === 'map');
-  vis('hillshade', l.hillshade && l.base !== 'sat'); vis('slope', l.slope); vis('poi', l.poi);
+  vis('hillshade', l.hillshade && l.base !== 'sat'); vis('slope', l.slope); for (const id of ['poi', 'poi-minor', 'poi-group', 'poi-count']) vis(id, l.poi); for (const id of ['bc_rec-group', 'bc_rec-count']) vis(id, l.overlays.includes('bc_rec'));
   for (const id of ['contour', 'contour-label']) vis(id, l.contours && l.base !== 'topo');
   for (const o of OVERLAYS) { vis(o.id, l.overlays.includes(o.id)); vis(`${o.id}-edge`, l.overlays.includes(o.id)); vis(`${o.id}-name`, l.overlays.includes(o.id)); }
   vis('bc_land-crown', l.overlays.includes('bc_land'));
