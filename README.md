@@ -49,11 +49,13 @@ On Windows, use a folder with a short path, because the Android tools fail on ve
 
 ### Releases
 
-Signed copies of the Android app are on https://github.com/ccameron-min/Switchback/releases. Every release is signed with the same key, and Android refuses an update signed with any other. The key's SHA-256 fingerprint is:
+Signed copies of the Android app are on https://github.com/ccameron-min/Switchback/releases. Every release from 0.4.0 on is signed with the same key, and Android refuses an update signed with any other. The key's SHA-256 fingerprint is:
 
 ```
-3C:78:59:84:FA:A8:65:6A:F8:23:DB:F8:DD:B0:27:AB:3E:FD:DD:55:D1:3A:D7:25:4E:9A:B6:71:FB:BB:B3:CF
+C4:0E:A8:39:76:07:91:A5:17:8F:02:7D:66:22:C8:80:BD:FE:40:E4:24:87:62:2A:D0:DF:A8:E1:EE:68:EC:CD
 ```
+
+Version 0.3.0 used an earlier key whose password was lost, so it can't be updated in place: export, uninstall, then install the new version. Its fingerprint started with `3C:78:59:84`.
 
 To make one, bump the version in `package.json` and `android/app/build.gradle`, run `./gradlew assembleRelease`, sign `app/build/outputs/apk/release/app-release-unsigned.apk` with `apksigner sign --ks KEYSTORE --ks-key-alias switchback`, and attach it to a new release. The key never goes in this repository.
 
