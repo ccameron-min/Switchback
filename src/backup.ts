@@ -1,5 +1,6 @@
 import type { Saved } from './db';
 import type { BBox } from './geo';
+import { cleanReport } from './reports';
 import { cleanTags, cleanType } from './waypoints';
 
 /*
@@ -19,9 +20,11 @@ export async function unpack(f: Blob): Promise<Backup> {
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v), text = (v: unknown, max: number) => (typeof v === 'string' && v ? v.slice(0, max) : undefined), ID = /^[\w-]{1,64}$/;
 const spot = (c: any): c is number[] => Array.isArray(c) && num(c[0]) && num(c[1]) && Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90;
 export function cleanSaved(x: any): Saved | null {
-  if (!x || !ID.test(x.id) || !['waypoint', 'track', 'route'].includes(x.kind) || !Array.isArray(x.coords) || !x.coords.every(spot) || x.coords.length < (x.kind === 'waypoint' ? 1 : 2)) return null;
+  if (!x || !ID.test(x.id) || !['waypoint', 'track', 'route', 'report'].includes(x.kind) || !Array.isArray(x.coords) || !x.coords.every(spot) || x.coords.length < (/^(waypoint|report)$/.test(x.kind) ? 1 : 2)) return null;
+  const report = x.kind === 'report' ? cleanReport(x.report) : undefined; if (x.kind === 'report' && !report) return null;
   const n = x.coords.length, nights = x.trip?.nights, points = Array.isArray(x.points) && x.points.length > 1 && x.points.every((p: any) => spot(p?.at));
   const s: Saved = { id: x.id, kind: x.kind, name: text(x.name, 200) ?? 'Unnamed', created: num(x.created) ? x.created : Date.now(), visible: x.visible !== false, coords: x.coords.map((c: any[]) => (num(c[2]) ? c.slice(0, 3) : c.slice(0, 2))) };
+  if (report) s.report = report;
   if (Array.isArray(x.times) && x.times.length === n && x.times.every(num)) s.times = x.times; if (num(x.updated)) s.updated = x.updated;
   s.note = text(x.note, 5000); s.activity = text(x.activity, 40); s.type = cleanType(x.type); s.tags = Array.isArray(x.tags) ? cleanTags(x.tags) : undefined;
   if (x.stats && ['distance', 'gain', 'loss', 'time'].every((k) => num(x.stats[k]))) s.stats = { distance: x.stats.distance, gain: x.stats.gain, loss: x.stats.loss, time: x.stats.time };

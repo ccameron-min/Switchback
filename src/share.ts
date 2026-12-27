@@ -1,12 +1,13 @@
 import type { Saved } from './db';
 import { toGpx } from './gpx';
+import { isReport, reportText } from './reports';
 import { base64, native } from './native';
 
 export const gpxFile = (items: Saved[], name: string) => new File([toGpx(items)], `${name.replace(/[^\w -]/g, '').trim() || 'export'}.gpx`, { type: 'application/gpx+xml' });
-/** A waypoint as a message anyone can open, with or without a mapping app. */
+/** A waypoint or trip report as a message anyone can open, with or without a mapping app. */
 export function waypointText(s: Saved): string {
   const at = `${s.coords[0][1].toFixed(5)},${s.coords[0][0].toFixed(5)}`;
-  return `${s.name}\n${at.replace(',', ', ')}\nhttps://www.google.com/maps/search/?api=1&query=${encodeURIComponent(at)}`;
+  return `${s.name}\n${isReport(s) ? `${reportText(s)}\n` : ''}${at.replace(',', ', ')}\nhttps://www.google.com/maps/search/?api=1&query=${encodeURIComponent(at)}`;
 }
 export const canShareText = () => !!native || typeof navigator.share === 'function';
 export const canShareFile = (f: File) => { if (native) return true; try { return canShareText() && !!navigator.canShare?.({ files: [f] }); } catch { return false; } };

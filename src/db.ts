@@ -3,6 +3,7 @@ import type { BBox } from './geo';
 import type { Network } from './routing/network';
 import type { RoutePoint } from './routing/router';
 import type { SavedTrip } from './trip';
+import type { Report } from './reports';
 
 export interface Conditions { fetched: number; weather?: any; avalanche?: any }
 export interface Region {
@@ -11,12 +12,12 @@ export interface Region {
   /** whole regions only: which one, and how far in its map goes */ major?: string; zoom?: { base: number; dem: number };
 }
 export interface Saved {
-  id: string; kind: 'waypoint' | 'track' | 'route'; name: string; created: number; visible: boolean;
+  id: string; kind: 'waypoint' | 'track' | 'route' | 'report'; name: string; created: number; visible: boolean;
   coords: number[][]; times?: number[]; note?: string; /** routing profile of a route */ activity?: string;
   /** waypoints only: a key of WP_TYPES, and keys of ACTIVITIES */ type?: string; tags?: string[]; /** see photos.ts */ photos?: string[];
   /** last edit, so a restored backup never replaces something newer */ updated?: number;
   stats?: { distance: number; gain: number; loss: number; time: number };
-  points?: RoutePoint[]; loop?: boolean; trip?: SavedTrip;
+  points?: RoutePoint[]; loop?: boolean; trip?: SavedTrip; /** kind 'report' only, with the comment in `note` */ report?: Report;
 }
 interface Schema extends DBSchema {
   tiles: { key: string; value: ArrayBuffer };

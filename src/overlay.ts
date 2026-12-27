@@ -1,3 +1,5 @@
+import type { BBox } from './geo';
+
 export type Props = Record<string, any>;
 export interface Info { title: string; rows: string[]; note?: string; link?: string }
 export interface Overlay {
@@ -9,6 +11,7 @@ export interface Overlay {
   /** draws in red */ closed?: (p: Props) => boolean;
   fields: string[]; where?: string; simplify?: number; minzoom: number;
   /** changes day to day, so refreshed separately from the rest of an area */ live?: boolean;
+  /** reads a box from somewhere other than an ArcGIS map server */ load?(b: BBox, signal?: AbortSignal): Promise<GeoJSON.FeatureCollection & { fetched?: number }>;
   credit: string; info(p: Props): Info;
 }
 export const BC = (s: string, layer: number) => `https://services6.arcgis.com/ubm4tcTYICKBpist/arcgis/rest/services/${encodeURIComponent(s)}/FeatureServer/${layer}`;

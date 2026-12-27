@@ -71,6 +71,10 @@ To make one, bump the version in `package.json` and `android/app/build.gradle`, 
 | `src/closures.ts` | BC no-hunting and no-shooting layers, built by `scripts/closures.py` |
 | `src/places.ts` | Camps, outhouses, cabins, water and other stops, built by `scripts/places.mjs` |
 | `src/waypoints.ts` | Waypoint types, activities and the activity filter |
+| `src/trail.ts` | Trail details: finds the road or trail under a tap in the routing network and puts its OpenStreetMap grades in plain words. Gaps say so |
+| `src/reports.ts` | Trip reports: rating, date, conditions and comment, about a mapped trail or a saved line. Shared as GPX with an extension; an import skips copies and never replaces your own |
+| `src/climbing.ts` | Climbing areas with climb counts and grades, from OpenBeta |
+| `src/sightings.ts` | Animals, fish and mushrooms seen nearby, from iNaturalist |
 | `src/photos.ts` | Waypoint photos: shrunk to 1,600 pixels, which also drops the location stored in them, and kept on the device |
 | `src/backup.ts` | Back up and Restore: one compressed file with waypoints, photos, routes, tracks and settings. Restoring merges and never deletes |
 | `src/wind.ts` | Hunting wind: hourly forecast for a spot, the scent cone, and the last 20 spots kept for offline |
@@ -157,6 +161,8 @@ Map lookups go to saved areas first, then recently viewed tiles, then the networ
 | ECCC CPCAD | Parks and protected areas | Open Government Licence - Canada |
 | EOX Sentinel-2 cloudless 2020 | Satellite | Non-commercial only |
 | Open-Meteo, Avalanche Canada | Conditions, and wind at a spot | Open-Meteo's free tier is non-commercial. Wind lookups round the spot to about 1 km before sending it |
+| iNaturalist (live, and saved per area) | Sightings of game, birds, fish and fungi | Off until turned on. Only confirmed sightings under CC0 or CC BY, with the observer credited on each. Hidden and obscured places are left out. No photos, which have their own licences. One request at a time, 1.2 seconds apart, waiting a minute if told to slow down. The box around the map view is sent to iNaturalist |
+| OpenBeta (live, and saved per area) | Climbing areas, number of climbs, kinds and grades | Off until turned on. Its [About page](https://openbeta.io/about) puts all climbing content except photos in the public domain, so no photos are used. No request limits are published: the app asks once per view and keeps the answer for 10 minutes. The box around the map view is sent to OpenBeta |
 | Nominatim | Online search | No search-as-you-type, so it only runs on request |
 
 Satellite, Open-Meteo, the tide predictions and possibly others would need replacing or licensing before this became a commercial product.
@@ -194,6 +200,10 @@ The form is in `src/feedback.ts`, opened from the Offline and Rules tabs. The ap
 - Suggested camps are places mapped within 1 km of the route (2.5 km for vehicles). Bookings, permits and closures are not checked.
 - Wind is a forecast for the wider area. Valleys, slopes and time of day bend the real wind.
 - Measured distances are straight lines on a flat map, so the ground distance is longer.
+- Most trails have no grades yet: of the BC and Alberta trails in the network, about 12% have a difficulty and 12% a visibility, and about 12% of tracks say anything about 4WD. The app shows "Not rated" for the rest.
+- Trip reports only travel in files people send each other. There is no server, so there are no public reviews. A report on a trail that is later renamed and redrawn in OpenStreetMap keeps its pin but may stop showing in that trail's details.
+- Sightings show the newest 200 of each kind in view, or the newest 600 of each in a saved area, so busy places leave out older ones. They show where people looked, not where animals are.
+- Climbing areas are only as complete as OpenBeta: about 1,600 in BC and Alberta. It has no ice grades, about 6% of climbs have no grade, and about a fifth of the areas share a location with others, so the app joins those into one pin. Closures only show if someone put them in the area's name.
 - Photos are not included when a waypoint is shared or exported as GPX, only in backups.
 - Turn restrictions are not applied, so it is not a replacement for a city driving app.
 - Straight-line segments ignore climb in their time estimate.

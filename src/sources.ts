@@ -2,6 +2,8 @@ import { decodeLine, geomBBox, type BBox } from './geo';
 import { BC, clean, day, OGLBC, rows, type Overlay } from './overlay';
 import { LAND } from './land';
 import { NO_SHOOT } from './closures';
+import { CLIMBING } from './climbing';
+import { SIGHTINGS } from './sightings';
 import { ZONES } from './zones';
 
 export type { Info, Overlay } from './overlay';
@@ -32,13 +34,15 @@ export const OVERLAYS: Overlay[] = [
   { id: 'protected', group: 'Roads, places and land', name: 'Parks & protected areas', about: 'Parks, ecological reserves and conserved land.', area: 'BC + AB', geom: 'fill', color: '#2f7d32', minzoom: 7, simplify: .0003,
     url: 'https://maps-cartes.ec.gc.ca/arcgis/rest/services/CWS_SCF/CPCAD/MapServer/0', fields: ['NAME_E', 'TYPE_E', 'OWNER_E', 'MGMT_E'], credit: 'Environment and Climate Change Canada, CPCAD (Open Government Licence - Canada)',
     info: (p) => ({ title: p.NAME_E || 'Protected area', rows: rows(p.TYPE_E, p.MGMT_E && `Managed by ${p.MGMT_E}`) }) },
-  ...ZONES,
+  ...ZONES, SIGHTINGS, CLIMBING,
 ];
 export const GROUPS = [...new Set(OVERLAYS.map((o) => o.group))];
 /** Layers an area download has to fetch. The others ship with the app. */
 /** BC lists trails and day-use sites together with campsites, so each needs its own symbol. */
 export const REC_ICONS = { camp: { name: 'Campsite', icon: 'tent', color: '#1d7a46' }, trail: { name: 'Trail', icon: 'sign', color: '#8a5a00' }, day: { name: 'Site with no campsites listed', icon: 'table', color: '#4d7c0f' } };
 export const DOWNLOADABLE = OVERLAYS.filter((o) => !o.file);
+/** Asks an outside community site, so these are only saved with an area by people who have turned them on. */
+export const OPT_IN = ['sightings', 'climbing'];
 export const overlayById = (id: string) => OVERLAYS.find((o) => o.id === id);
 
 export type Dated = GeoJSON.FeatureCollection & { fetched?: number };
@@ -60,6 +64,7 @@ export function loadBundled(o: Overlay): Promise<Dated> {
 
 /** Reads every page of an ArcGIS layer inside the box. */
 export async function fetchOverlay(o: Overlay, b: BBox, signal?: AbortSignal, maxPages = 40): Promise<Dated> {
+  if (o.load) return o.load(b, signal);
   if (o.parts) { const all = await Promise.all(o.parts.map((n) => fetchOverlay({ ...o, parts: undefined, url: `${o.url}/${n}` }, b, signal, maxPages))); return { ...all[0], features: all.flatMap((f) => f.features) }; }
   const features: GeoJSON.Feature[] = [], fetched = Date.now();
   for (let page = 0; page < maxPages; page++) {

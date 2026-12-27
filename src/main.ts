@@ -5,7 +5,7 @@ import { Follower, Gps } from './gps';
 import { parseGpx } from './gpx';
 import { canShareFile, canShareText, copyText, gpxFile, send, waypointText } from './share';
 import { OWNERS } from './land';
-import { accuracyRing, applyLayers, applyTheme, CLICKABLE, createMap, DEFAULT_LAYERS, ICONS, MINOR, ml, savedOverlay, setData, SLOPE_LEGEND, type Layers, type Theme } from './map';
+import { accuracyRing, applyLayers, applyTheme, CLICKABLE, createMap, DEFAULT_LAYERS, ICONS, MINOR, ml, savedOverlay, setData, SLOPE_LEGEND, TRAILS, type Layers, type Theme } from './map';
 import { PROFILES, profileById, type Options } from './routing/profiles';
 import type { RoutePoint, RouteResult } from './routing/router';
 import { call } from './rpc';
@@ -22,8 +22,12 @@ import { addDays, cleanMax, dayCues, dayLabel, daysOfRoute, daysOfSaved, expandT
 import { coastStation, dropTides, localDay, localTime, nearStations, savedTides, TIDE_LICENCE, TIDE_REACH, tides, tideStations, type Tide } from './tides';
 import { MARGIN, crossingsOn, passTimes, tidalCrossings, tidalText, type Crossing } from './tidal';
 import { ACTIVITIES, cleanTags, cleanType, liveFilter, matches, tagCounts, UNTAGGED, WP_TYPES } from './waypoints';
+import { allReports, average, byText, CONDITIONS, condText, isReport, reportsOf, reportsOn, starText, takeIn, validDay, withReports, type Report, type ReportItem } from './reports';
+import { areaUrl, readPin } from './climbing';
+import { cleanSorts, SORTS, sightingsIn } from './sightings';
+import { trailFacts, trailTitle, trailType, type TrailClass, type TrailHit } from './trail';
 import { BANS } from './closures';
-import { DOWNLOADABLE, fetchOverlay, GROUPS, loadBundled, overlayById, OVERLAYS, POI_KINDS, REC_ICONS, type Info } from './sources';
+import { DOWNLOADABLE, fetchOverlay, GROUPS, loadBundled, overlayById, OVERLAYS, POI_KINDS, REC_ICONS, type Info, OPT_IN } from './sources';
 import { ago, area, ask, btn, dur, elevationChart, h, icon, iconBtn, km, mb, miniProfile, mtr, segmented, shapeThumb, toast, toggle } from './ui';
 import { MODES, modeOf, withMode, type Mode } from './modes';
 import { ahead, compass, cone, fetchWind, windAt, type Wind } from './wind';
@@ -50,7 +54,7 @@ const S = {
   plan: await kvGet<Plan>('plan', { profile: 'hike', opts: { difficulty: 2, avoidFerries: false, avoidHighways: false }, points: [], loop: false }),
   layers: { ...DEFAULT_LAYERS, ...(await kvGet<Partial<Layers>>('layers', {})) } as Layers,
   regions: await (await db()).getAll('regions'), saved: await (await db()).getAll('saved'),
-  dl: null as { p: Progress; abort: AbortController; name: string } | null, dlLayers: DOWNLOADABLE.map((o) => o.id), dlTopo: false, voice: await kvGet('voice', true),
+  dl: null as { p: Progress; abort: AbortController; name: string } | null, dlLayers: DOWNLOADABLE.map((o) => o.id), /** which sightings to show */ sorts: cleanSorts(await kvGet<unknown>('sorts', null)), dlTopo: false, voice: await kvGet('voice', true),
   follow: null as Follower | null, followName: '', track: false,
   wpFilter: await kvGet<string[]>('wpFilter', []),
   tripNote: '', finding: false, tides: null as { days: DayTides[]; beaches?: Beach[][]; err?: string; busy?: boolean } | null, tideSaved: [] as { id: string; name: string; months: string[] }[],
@@ -64,6 +68,7 @@ if (!(await kvGet('abLandGone', false))) { // the old Alberta ownership map is g
   for (const r of await d.getAll('regions')) if (r.layers.includes('ab_land')) await d.put('regions', { ...r, layers: was(r.layers) });
   await d.delete('tiles', range); await d.delete('browse', range); await kvSet('abLandGone', true); S.regions = await d.getAll('regions');
 }
+S.dlLayers = S.dlLayers.filter((x) => !OPT_IN.includes(x) || S.layers.overlays.includes(x));
 const openGroups = new Set<string>();
 const view = await kvGet('view', { center: [-123.02, 49.98] as LngLat, zoom: 9.500 });
 
@@ -527,10 +532,15 @@ function layersTab(): Parts {
     L.slope && h('p', { class: 'muted' }, 'Computed from roughly 25 m terrain data. Short steep rolls and cliffs will not show.'),
     toggle('3D terrain', 'Tilt with two fingers or right-drag', L.terrain, (v) => { set({ terrain: v }); map.easeTo({ pitch: v ? 60 : 0 }); })]),
     group('Places', +L.poi, [toggle('Camps, outhouses, cabins, water and more', 'All of BC and Alberta, from OpenStreetMap. Built in, and saved areas add newer ones. Outhouses, food caches, viewpoints and dump stations appear once you zoom in.', L.poi, (v) => set({ poi: v }), L.poi && keyRow(Object.entries(POI_KINDS).filter(([k]) => k !== 'peak').map(([, p]) => [p.color, p.name])))]),
-    ...GROUPS.map((g) => { const list = OVERLAYS.filter((o) => o.group === g), on = list.filter((o) => L.overlays.includes(o.id)).length; return group(g, on, list.map((o) => toggle(o.name, `${o.about} ${o.area}.`, L.overlays.includes(o.id), (v) => set({ overlays: v ? [...L.overlays, o.id] : L.overlays.filter((x) => x !== o.id) }), o.legend && L.overlays.includes(o.id) ? h('div', null, keyRow(o.legend), h('small', null, o.file ? 'Built in, works offline' : offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)) : o.id === 'bc_rec' ? h('div', null, keyRow([...Object.values(REC_ICONS).map((r): [string, string] => [r.color, r.name]), ['#b91c1c', 'Closed']]), h('small', null, offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)) : h('span', { class: 'key', style: `--c:${o.color}` }, o.file ? 'Built in, works offline' : offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)))); }),
+    ...GROUPS.map((g) => { const list = OVERLAYS.filter((o) => o.group === g), on = list.filter((o) => L.overlays.includes(o.id)).length; return group(g, on, list.flatMap((o) => [toggle(o.name, `${o.about} ${o.area}.`, L.overlays.includes(o.id), (v) => { if (OPT_IN.includes(o.id)) S.dlLayers = [...S.dlLayers.filter((x) => x !== o.id), ...(v ? [o.id] : [])]; set({ overlays: v ? [...L.overlays, o.id] : L.overlays.filter((x) => x !== o.id) }); }, o.legend && L.overlays.includes(o.id) ? h('div', null, keyRow(o.legend), h('small', null, o.file ? 'Built in, works offline' : offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)) : o.id === 'bc_rec' ? h('div', null, keyRow([...Object.values(REC_ICONS).map((r): [string, string] => [r.color, r.name]), ['#b91c1c', 'Closed']]), h('small', null, offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)) : h('span', { class: 'key', style: `--c:${o.color}` }, o.file ? 'Built in, works offline' : offlineHas(o.id) ? 'Saved offline' : `Online, zoom ${o.minzoom}+`)), ...(o.id === 'sightings' && L.overlays.includes(o.id) ? [sortPicker()] : [])])); }),
   ];
 }
 
+function sortPicker(): HTMLElement {
+  const pick = (k: string) => { S.sorts = cleanSorts(S.sorts.includes(k) ? S.sorts.filter((x) => x !== k) : [...S.sorts, k]); kvSet('sorts', S.sorts); refreshOverlays(); render(); };
+  return h('div', { class: 'sorts' }, h('fieldset', { class: 'chips' }, h('legend', null, 'Show sightings of'), Object.entries(SORTS).map(([k, s]) => h('button', { type: 'button', 'aria-pressed': String(S.sorts.includes(k)), onclick: () => pick(k) }, h('i', { class: 'dot', style: `--c:${s.color}` }), s.name))),
+    h('small', { class: 'muted' }, 'The newest 200 of each in view. Zoom in for older ones. Places iNaturalist hides, such as those of threatened species, are left out. Few pins can just mean few people looked.'));
+}
 const viewBox = (): BBox => { // the framed part of the map, clear of the panel
   const f = drawn.getBoundingClientRect(), m = mapEl.getBoundingClientRect(), a = map.unproject([f.left - m.left, f.bottom - m.top]), b = map.unproject([f.right - m.left, f.top - m.top]);
   return [a.lng, a.lat, b.lng, b.lat].map((v) => +v.toFixed(5)) as BBox;
@@ -596,15 +606,16 @@ async function removeArea(r: Region) { if (await ask(`Delete ${r.name}?`, 'Delet
 async function updateConditions(r: Region) { toast('Updating conditions…'); try { await refreshConditions({ ...r, layers: [...new Set([...r.layers, ...DOWNLOADABLE.filter((o) => o.live && S.dlLayers.includes(o.id)).map((o) => o.id)])] }); await regionsChanged(); toast('Conditions updated.'); } catch (e) { toast((e as Error).message); } }
 
 function savedTab(): Parts {
-  const list = [...S.saved].sort((a, b) => b.created - a.created), points = list.filter((s) => s.kind === 'waypoint'), lines = list.filter((s) => s.kind !== 'waypoint'), counts = tagCounts(points), live = liveFilter(points, S.wpFilter), shown = points.filter((s) => matches(s, live)), file = h('input', { type: 'file', accept: '.gpx,application/gpx+xml', multiple: true, hidden: true, onchange: (e: Event) => importFiles((e.target as HTMLInputElement).files!) });
+  const list = [...S.saved].sort((a, b) => b.created - a.created), points = list.filter((s) => s.kind === 'waypoint'), lines = list.filter((s) => s.kind === 'route' || s.kind === 'track'), reports = allReports(list), own = reports.filter((s) => s.report.mine), counts = tagCounts(points), live = liveFilter(points, S.wpFilter), shown = points.filter((s) => matches(s, live)), file = h('input', { type: 'file', accept: '.gpx,application/gpx+xml', multiple: true, hidden: true, onchange: (e: Event) => importFiles((e.target as HTMLInputElement).files!) });
   return [
     h('h2', null, 'Saved'), file, h('div', { class: 'row' }, btn('Import GPX', () => file.click(), { icon: 'offline' }), list.length > 0 && btn('Export all', () => download(list, 'switchback'), { icon: 'export' })),
-    !list.length && h('p', { class: 'muted' }, 'Routes you save, tracks you record and waypoints show up here. Right-click or press and hold the map to drop a waypoint.'),
+    !list.length && h('p', { class: 'muted' }, 'Routes you save, tracks you record and waypoints show up here. Right-click or press and hold the map to drop a waypoint. Tap a trail to see how hard it is or write a trip report.'),
     points.length > 0 && h('h3', null, live.length ? `Waypoints (${shown.length} of ${points.length})` : `Waypoints (${points.length})`),
     counts.length > 0 && (counts.length > 1 || counts[0][0] !== UNTAGGED) && h('fieldset', { class: 'chips' }, h('legend', null, 'Show on the map and in this list'), h('button', { type: 'button', 'aria-pressed': String(!live.length), onclick: () => setFilter([]) }, 'All'),
       counts.map(([k, n, c]) => h('button', { type: 'button', 'aria-pressed': String(live.includes(k)), onclick: () => setFilter(live.includes(k) ? live.filter((x) => x !== k) : [...live, k]) }, `${n} (${c})`))),
     live.length > 0 && btn('Share these waypoints', () => share(shown, 'waypoints'), { icon: 'export' }),
-    ...shown.map(savedCard), lines.length > 0 && h('h3', null, `Routes and tracks (${lines.length})`), ...lines.map(savedCard), backupCard(),
+    ...shown.map(savedCard), lines.length > 0 && h('h3', null, `Routes and tracks (${lines.length})`), ...lines.map(savedCard),
+    reports.length > 0 && h('h3', null, `Trip reports (${reports.length})`), own.length > 1 && btn('Share all my reports', () => share(own, 'my trip reports'), { icon: 'export' }), ...reports.map((s) => reportCard(s, true)), backupCard(),
   ];
 }
 function savedCard(s: Saved): HTMLElement {
@@ -612,7 +623,8 @@ function savedCard(s: Saved): HTMLElement {
   return h('div', { class: 'card item' }, h('button', { type: 'button', class: 'link head', onclick: () => showSaved(s) },
       point ? badge(s.type) : h('span', { class: 'thumb' }, shapeThumb(s.coords, s.kind === 'track' ? '#2563c9' : '#d0156b')), h('span', null, h('b', null, s.name), h('small', null, facts))),
       s.stats && h('div', { class: 'stats' }, stat(km(s.stats.distance), 'distance'), stat(mtr(s.stats.gain), 'climb'), s.stats.time > 0 && stat(dur(s.stats.time), s.kind === 'track' ? 'total time' : 'moving')), !point && miniProfile(s.coords),
-      s.note && h('p', { class: 'note' }, s.note), photoStrip(s), savedDays(s),
+      s.note && h('p', { class: 'note' }, s.note), photoStrip(s), savedDays(s), !point && reportsLine(reportsOf(S.saved, s.id)),
+      !point && h('div', { class: 'row' }, reportButtons(reportsOf(S.saved, s.id), s.name, () => newReport({ at: s.coords[0], name: s.name, item: s.id }))),
       h('div', { class: 'row' }, point && btn('Edit', () => editWaypoint(s)), !point && btn('Follow', () => startFollow(s.coords, s.stats?.time ?? 0, [], s.name), { icon: 'locate' }),
       !point && s.points && btn('Edit', () => { S.plan = { ...S.plan, profile: s.activity ?? S.plan.profile, points: structuredClone(s.points!), loop: !!s.loop, trip: s.trip ? { ...trip(), on: true, start: s.trip.start } : S.plan.trip && { ...S.plan.trip, on: false } }; S.tab = 'plan'; replan(); showSaved(s); }), h('span', { class: 'gap' }),
       iconBtn(s.visible ? 'Hide on map' : 'Show on map', s.visible ? 'eye' : 'eyeoff', () => put({ ...s, visible: !s.visible })), iconBtn(`Share ${s.name}`, 'export', () => share([s], s.name)), iconBtn(`Delete ${s.name}`, 'trash', () => removeSaved(s))));
@@ -657,11 +669,49 @@ async function editWaypoint(s: Saved) { const e = await waypointForm(s); if (e) 
 async function setFilter(f: string[]) { S.wpFilter = f; await kvSet('wpFilter', f); drawSaved(); render(); }
 async function put(s: Saved) { await (await db()).put('saved', { ...s, updated: Date.now() }); await savedChanged(); }
 async function savedChanged() { S.saved = await (await db()).getAll('saved'); drawSaved(); render(); }
-async function removeSaved(s: Saved) { if (await ask(`Delete ${s.name}?`, 'Delete')) { await (await db()).delete('saved', s.id); await dropUnused(); await savedChanged(); } }
-function showSaved(s: Saved) { if (s.kind === 'waypoint') fly(s.coords[0] as LngLat, 14); else fit(boundsOf(s.coords)); }
+async function removeSaved(s: Saved, what = s.name) { const n = s.kind === 'report' ? 0 : reportsOf(S.saved, s.id).length; if (await ask(`Delete ${what}?`, 'Delete', undefined, n ? 'Its trip reports stay in the Saved tab.' : undefined)) { await (await db()).delete('saved', s.id); await dropUnused(); await savedChanged(); } }
+// ---------- trip reports ----------
+const stars = (n: number, label = `${n} of 5 stars`) => h('span', { class: 'stars', role: 'img', 'aria-label': label }, starText(Math.round(n)));
+const reportsLine = (l: ReportItem[]) => (l.length ? h('p', { class: 'rated' }, stars(average(l), `${average(l).toFixed(1)} of 5 stars`), ` ${average(l).toFixed(1)} from ${l.length} ${l.length === 1 ? 'report' : 'reports'}, latest ${dayLabel(l[0].report.date)} ${l[0].report.date.slice(0, 4)}`) : null);
+const reportButtons = (l: ReportItem[], name: string, add: () => unknown) => [l.length > 0 && btn(`Read ${l.length === 1 ? 'report' : `${l.length} reports`}`, () => { popup?.remove(); reportsDialog(l, name, add); }), btn('Add trip report', () => { popup?.remove(); add(); }, { icon: 'flag' })];
+function reportCard(s: ReportItem, places = false, before = () => {}): HTMLElement {
+  const r = s.report, go = (f: () => unknown) => () => { before(); f(); }, item = r.item && S.saved.find((x) => x.id === r.item);
+  return h('div', { class: 'card item report' }, places && h('button', { type: 'button', class: 'link', onclick: go(() => showSaved(item || s)) }, h('b', null, s.name)),
+    h('p', null, stars(r.stars), h('small', null, ` ${byText(r)} · ${dayLabel(r.date)} ${r.date.slice(0, 4)}`)), r.cond && h('p', null, condText(r)), s.note && h('p', { class: 'note' }, s.note),
+    h('div', { class: 'row' }, r.mine && btn('Edit', go(() => editReport(s))), h('span', { class: 'gap' }), !item && places && iconBtn(s.visible ? 'Hide on map' : 'Show on map', s.visible ? 'eye' : 'eyeoff', () => put({ ...s, visible: !s.visible })),
+      iconBtn(`Share report on ${s.name}`, 'export', go(() => share([s], `report on ${s.name}`))), iconBtn(`Delete report on ${s.name}`, 'trash', go(() => removeSaved(s, `the report on ${s.name}`)))));
+}
+function reportsDialog(l: ReportItem[], name: string, add: () => unknown) {
+  const d = h('dialog', { class: 'wide' }, h('form', { method: 'dialog' }, h('h2', null, name), reportsLine(l), ...l.map((s) => reportCard(s, false, () => d.close())), h('div', { class: 'row end' }, btn('Add trip report', () => { d.close(); add(); }, { icon: 'flag' }), h('button', { class: 'pri' }, 'Close')))) as HTMLDialogElement;
+  d.addEventListener('close', () => d.remove()); document.body.append(d); d.showModal();
+}
+/** Asks for a report's details. Resolves null on cancel. */
+function reportForm(s: ReportItem, isNew: boolean): Promise<ReportItem | null> {
+  return new Promise((done) => {
+    const r = s.report, date = h('input', { type: 'date', value: r.date, max: today(), required: true }) as HTMLInputElement, note = h('textarea', { value: s.note ?? '', rows: 4, maxlength: 2000 }) as HTMLTextAreaElement, by = h('input', { value: r.by ?? '', maxlength: 60, autocomplete: 'nickname' }) as HTMLInputElement;
+    const form = h('form', { method: 'dialog' }, h('h2', null, isNew ? 'New trip report' : 'Edit trip report'), h('p', { class: 'muted' }, s.name),
+      h('fieldset', { class: 'chips rate' }, h('legend', null, 'Rating'), [1, 2, 3, 4, 5].map((n) => h('label', { class: 'chip', title: `${n} of 5 stars` }, h('input', { type: 'radio', name: 'stars', value: String(n), checked: r.stars === n, required: true, 'aria-label': `${n} of 5 stars` }), h('span', { 'aria-hidden': 'true' }, `${n} ★`)))),
+      h('label', { class: 'field' }, 'Date of the trip', date),
+      h('fieldset', { class: 'chips' }, h('legend', null, 'Conditions (choose any)'), Object.entries(CONDITIONS).map(([k, n]) => h('label', { class: 'chip' }, h('input', { type: 'checkbox', name: 'cond', value: k, checked: !!r.cond?.includes(k) }), n))),
+      h('label', { class: 'field' }, 'Comment', note), h('label', { class: 'field' }, 'Your name, for friends you share it with (optional)', by), h('small', { class: 'muted' }, 'Stays on this device until you share it.'),
+      h('div', { class: 'row end' }, btn('Cancel', () => d.close('')), h('button', { class: 'pri', value: 'ok' }, 'Save'))) as HTMLFormElement;
+    const d = h('dialog', { class: 'wide' }, form) as HTMLDialogElement;
+    d.addEventListener('close', () => {
+      d.remove(); if (d.returnValue !== 'ok') return done(null); const f = new FormData(form), cond = f.getAll('cond') as string[], who = by.value.trim() || undefined; kvSet('reportBy', who ?? '');
+      done({ ...s, note: note.value.trim() || undefined, report: { ...r, stars: Number(f.get('stars')), date: validDay(date.value) ? date.value : r.date, cond: cond.length ? cond : undefined, by: who, edited: Date.now(), mine: true } });
+    });
+    document.body.append(d); d.showModal(); (form.querySelector('input[name=stars]:checked') ?? form.querySelector('input') as any)?.focus();
+  });
+}
+async function newReport(on: { at: number[]; name: string } & Pick<Report, 'way' | 'trail' | 'item'>) {
+  const { at, name, ...link } = on, s = await reportForm({ id: uid(), kind: 'report', name, created: Date.now(), visible: true, coords: [at.slice(0, 2)], report: { ...link, stars: 0, date: today(), edited: 0, by: (await kvGet('reportBy', '')) || undefined } }, true);
+  if (s) { await put(s); toast('Trip report saved. Share it from the Saved tab.'); }
+}
+async function editReport(s: ReportItem) { const e = await reportForm(s, false); if (e) { await put(e); toast('Trip report updated.'); } }
+function showSaved(s: Saved) { if (s.coords.length < 2) fly(s.coords[0] as LngLat, 14); else fit(boundsOf(s.coords)); }
 const asSaved = (r: RouteResult, name: string): Saved => ({ id: uid(), kind: 'route', name, created: Date.now(), visible: true, coords: r.coords, activity: S.plan.profile, points: structuredClone(S.plan.points), ...(S.plan.loop && { loop: true }), ...savedTrip(r), stats: { distance: r.distance, gain: r.gain, loss: r.loss, time: r.time } });
 async function saveRoute() { const r = S.results[S.sel], name = await ask('Name this route', 'Save', `${profileById(S.plan.profile).name} ${new Date().toLocaleDateString()}`); if (name) { await put(asSaved(r, name)); toast('Route saved.'); } }
-async function download(items: Saved[], name: string) { const f = gpxFile(items.flatMap(expandTrip), name); afterSave = null; await saveBlob(f.name, f); }
+async function download(items: Saved[], name: string) { const f = gpxFile(withReports(items, S.saved).flatMap(expandTrip), name); afterSave = null; await saveBlob(f.name, f); }
 // ---------- backup ----------
 const PREFS = ['layers', 'topic', 'voice', 'look', 'wpFilter'];
 function backupCard(): HTMLElement {
@@ -699,24 +749,25 @@ async function restore(f: File) {
   } catch (e) { toast((e as Error).message); }
 }
 /** Offers every way this device can pass items on. Stays open if one fails, so another can be tried. */
-function share(items: Saved[], name: string) {
-  const file = gpxFile(items.flatMap(expandTrip), name), one = items.length === 1 && items[0].kind === 'waypoint' ? items[0] : null, text = one && waypointText(one), err = h('p', { class: 'err', role: 'alert', hidden: true });
+function share(picked: Saved[], name: string) {
+  const items = withReports(picked, S.saved), added = items.length - picked.length, reps = items.filter(isReport), only = reps.length === items.length, file = gpxFile(items.flatMap(expandTrip), name), one = items.length === 1 && items[0].coords.length < 2 ? items[0] : null, text = one && waypointText(one), err = h('p', { class: 'err', role: 'alert', hidden: true });
   const fail = (t: string) => { err.textContent = t; err.hidden = false; }, go = (label: string, ic: string, on: () => unknown, pri = false) => btn(label, on, { icon: ic, ...(pri && { class: 'pri' }) });
   const sender = (data: ShareData, why: string) => async () => { const r = await send(data); if (r === 'failed') fail(why); else if (r !== 'cancelled') d.close(); };
-  const timed = items.some((s) => s.times), noted = items.some((s) => s.note), extra = [timed && 'the times you were there', noted && 'your notes', items.some((s) => s.trip?.start) && 'your trip dates'].filter(Boolean).join(' and '), sendable = canShareFile(file);
+  const timed = items.some((s) => s.times), noted = items.some((s) => s.note && !isReport(s)), extra = [timed && 'the times you were there', noted && 'your notes', items.some((s) => s.trip?.start) && 'your trip dates', added > 0 && `your trip ${added === 1 ? 'report' : 'reports'}`, reps.some((s) => s.report.by) && (reps.length === 1 ? 'the name on the report' : 'the names on the reports')].filter(Boolean).join(' and '), sendable = canShareFile(file);
   const d = h('dialog', null, h('form', { method: 'dialog' }, h('h2', null, `Share ${name}`),
-    text && canShareText() && go('Send location as a message', 'export', sender({ title: name, text }, "This browser couldn't open the share menu. Copy the location instead."), true),
-    text && go('Copy location', 'saved', async () => { try { await copyText(text); d.close(); toast('Location copied.'); } catch { fail("The location couldn't be copied."); } }),
-    sendable && go('Send GPX file', 'export', sender({ files: [file], title: name }, "This browser won't send GPX files. Download it instead, then attach it to a message."), !text),
-    go('Download GPX file', 'offline', () => { download(items, name); d.close(); }, !text && !sendable),
-    h('p', { class: 'muted' }, `GPX files open in most mapping apps.${extra ? ` This one includes ${extra}.` : ''}${items.some((s) => s.trip) ? ' Trips are sent as one route per day, plus your camps.' : ''}${items.some((s) => s.photos?.length) ? ' Photos are not included.' : ''}`), err,
+    text && canShareText() && go(only ? 'Send as a message to read' : 'Send location as a message', 'export', sender({ title: name, text }, `This browser couldn't open the share menu. Copy the ${only ? 'report' : 'location'} instead.`), !only),
+    text && go(only ? 'Copy report' : 'Copy location', 'saved', async () => { try { await copyText(text); d.close(); toast(only ? 'Report copied.' : 'Location copied.'); } catch { fail(`The ${only ? 'report' : 'location'} couldn't be copied.`); } }),
+    sendable && go('Send GPX file', 'export', sender({ files: [file], title: name }, "This browser won't send GPX files. Download it instead, then attach it to a message."), !text || only),
+    go('Download GPX file', 'offline', () => { download(picked, name); d.close(); }, (!text || only) && !sendable),
+    h('p', { class: 'muted' }, `${reps.length ? 'Friends add the reports to their own app with Import GPX on the Saved tab. ' : ''}GPX files open in most mapping apps.${extra ? ` This one includes ${extra}.` : ''}${items.some((s) => s.trip) ? ' Trips are sent as one route per day, plus your camps.' : ''}${items.some((s) => s.photos?.length) ? ' Photos are not included.' : ''}`), err,
     h('div', { class: 'row end' }, btn('Cancel', () => d.close())))) as HTMLDialogElement;
   d.addEventListener('close', () => d.remove()); document.body.append(d); d.showModal();
 }
 async function importFiles(files: Iterable<File>) {
   const got: Saved[] = [];
   for (const f of files) try { got.push(...parseGpx(await f.text())); } catch (e) { toast(`${f.name}: ${(e as Error).message}`); }
-  if (!got.length) return; const tx = (await db()).transaction('saved', 'readwrite'); for (const s of got) tx.store.put(s); await tx.done; await setFilter([]); await savedChanged(); fit(boundsOf(got.flatMap((s) => s.coords))); toast(`Imported ${got.length} item${got.length > 1 ? 's' : ''}.`);
+  if (!got.length) return; const { put: add, same } = takeIn(S.saved, got, uid), left = same ? ` ${same} trip ${same === 1 ? 'report was' : 'reports were'} already here.` : ''; if (!add.length) return toast(left.trim());
+  const tx = (await db()).transaction('saved', 'readwrite'); for (const s of add) tx.store.put(s); await tx.done; await setFilter([]); await savedChanged(); fit(boundsOf(add.flatMap((s) => s.coords))); toast(`Imported ${add.length} item${add.length > 1 ? 's' : ''}.${left}`);
 }
 
 // ---------- map drawing ----------
@@ -725,7 +776,8 @@ const pad = () => (innerWidth >= 800 ? { left: S.open ? 420 : 110, top: 90, righ
 const fit = (b: BBox) => map.fitBounds(b, { padding: pad(), maxZoom: 15 }); const fly = (at: LngLat, zoom: number) => map.easeTo({ center: at, zoom: Math.max(map.getZoom(), zoom), offset: [0, -covered() / 2] });
 const line = (c: number[][], properties: object): GeoJSON.Feature => ({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: c } });
 function drawRoute() { setData(map, 'route', S.results.flatMap((r, i) => { const days = i === S.sel ? tripDays(r) : []; return days.length > 1 ? days.map((d, k) => line(r.coords.slice(d.from, d.to + 1), { sel: true, i, color: dayColor(k) })) : [line(r.coords, { sel: i === S.sel, i })]; })); }
-function drawSaved() { const live = liveFilter(S.saved, S.wpFilter); setData(map, 'saved', S.saved.filter((s) => s.visible && matches(s, live)).map((s) => (s.kind === 'waypoint' ? { type: 'Feature', properties: { id: s.id, name: s.name, kind: s.kind, ...(cleanType(s.type) && { icon: `wp-${s.type}` }) }, geometry: { type: 'Point', coordinates: s.coords[0] } } : line(s.coords, { id: s.id, name: s.name, kind: s.kind })))); }
+/** Reports about a saved line are read from that line, so only the ones about mapped trails get a pin. */
+function drawSaved() { const live = liveFilter(S.saved, S.wpFilter), ids = new Set(S.saved.map((s) => s.id)); setData(map, 'saved', S.saved.filter((s) => s.visible && matches(s, live) && !ids.has(s.report?.item ?? '')).map((s) => (isReport(s) ? { type: 'Feature', properties: { id: s.id, kind: s.kind, icon: 'report' }, geometry: { type: 'Point', coordinates: s.coords[0] } } : s.kind === 'waypoint' ? { type: 'Feature', properties: { id: s.id, name: s.name, kind: s.kind, ...(cleanType(s.type) && { icon: `wp-${s.type}` }) }, geometry: { type: 'Point', coordinates: s.coords[0] } } : line(s.coords, { id: s.id, name: s.name, kind: s.kind })))); }
 function drawRegions() { setData(map, 'regions', S.regions.map(({ bbox: [w, s, e, n], name }) => ({ type: 'Feature', properties: { name }, geometry: { type: 'Polygon', coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] } }))); }
 let markers: ml.Marker[] = [];
 function drawPoints() {
@@ -758,7 +810,15 @@ async function replan() {
 
 // Saved copies show first. Anything outside saved areas loads live when there is a connection.
 const drawnFiles = new Set<string>(); let overlaySeq = 0; const local = new Map<string, GeoJSON.Feature[]>();
+let sightStop = new AbortController(); const sightLive = new Map<string, GeoJSON.Feature[]>();
+/** One sort at a time, each drawn as it comes in. What is on the map stays until something newer replaces it. */
+async function drawSightings(box: BBox, live: boolean, signal: AbortSignal) {
+  const draw = () => { const l = [...S.sorts.flatMap((k) => sightLive.get(k) ?? []), ...local.get('sightings')!.filter((f) => S.sorts.includes(f.properties!.sort))]; setData(map, 'sightings', [...new Map(l.reverse().map((f) => [f.properties!.id, f])).values()]); };
+  if (!local.has('sightings')) local.set('sightings', await savedOverlay('sightings')); if (signal.aborted) return; draw(); if (!live) return;
+  for (const k of S.sorts) try { sightLive.set(k, await sightingsIn(k, box, signal)); if (signal.aborted) return; draw(); } catch { if (signal.aborted) return; }
+}
 async function refreshOverlays(reload = false) {
+  sightStop.abort(); sightStop = new AbortController(); const stop = sightStop.signal;
   const id = ++overlaySeq; if (reload) local.clear();
   const b = map.getBounds(), box: BBox = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], z = map.getZoom();
   if (!local.has('poi')) { const saved = await savedOverlay('poi'); local.set('poi', mergePlaces(saved, await loadPlaces().catch(() => []))); const minor = (f: GeoJSON.Feature) => MINOR.includes(f.properties!.kind); setData(map, 'poi', local.get('poi')!.filter((f) => !minor(f) && f.properties!.kind !== 'peak')); setData(map, 'poi-minor', local.get('poi')!.filter(minor)); }
@@ -766,11 +826,12 @@ async function refreshOverlays(reload = false) {
     if (!o) return;
     if (o.tiles) { if (o.id === 'bc_land' && !drawnFiles.has('bc_wmu')) { drawnFiles.add('bc_wmu'); await loadBundled(overlayById('bc_wmu')!).then((f) => setData(map, 'bc_wmu', f.features), () => { drawnFiles.delete('bc_wmu'); }); } return; }
     if (o.file) { if (!drawnFiles.has(o.id)) { drawnFiles.add(o.id); await loadBundled(o).then((f) => setData(map, o.id, f.features), () => { drawnFiles.delete(o.id); toast(`${o.name} couldn't be loaded.`); }); } return; }
+    if (o.id === 'sightings') return drawSightings(box, navigator.onLine && z >= o.minzoom && !S.regions.some((r) => r.layers.includes(o.id) && bboxContains(r.bbox, box)), stop);
     if (!local.has(o.id)) { local.set(o.id, await savedOverlay(o.id)); setData(map, o.id, local.get(o.id)!); }
     if (!navigator.onLine || z < o.minzoom || S.regions.some((r) => r.layers.includes(o.id) && bboxContains(r.bbox, box))) return;
     try {
       const live = await fetchOverlay(o, box, AbortSignal.timeout(20000), 3); if (id !== overlaySeq) return;
-      const key = (f: GeoJSON.Feature) => JSON.stringify(f.properties) + JSON.stringify((f.geometry as any).coordinates).slice(0, 60), have = new Set(live.features.map(key));
+      const key = (f: GeoJSON.Feature) => f.properties!._k ?? JSON.stringify(f.properties) + JSON.stringify((f.geometry as any).coordinates).slice(0, 60), have = new Set(live.features.map(key));
       setData(map, o.id, [...live.features, ...local.get(o.id)!.filter((f) => !have.has(key(f)))]);
     } catch { /* keep showing what we have */ }
   }));
@@ -779,8 +840,19 @@ async function refreshOverlays(reload = false) {
 // ---------- map interaction ----------
 const addPoint = (at: LngLat, straight = S.straight) => { S.plan.points = [...S.plan.points, { at, straight: S.plan.points.length > 0 && straight }]; replan(); };
 let popup: ml.Popup | undefined;
-function pop(at: LngLat, ...kids: (HTMLElement | null | false)[]) { popup?.remove(); if (phone() && S.open && S.size !== 'peek') setSize('peek'); popup = new ml.Popup({ maxWidth: '300px', focusAfterOpen: true }).setLngLat(at).setDOMContent(h('div', { class: 'pop' }, kids)).addTo(map); }
+function pop(at: LngLat, ...kids: (HTMLElement | null | false)[]) { popup?.remove(); if (phone() && S.open && S.size !== 'peek') setSize('peek'); popup = new ml.Popup({ maxWidth: '300px', focusAfterOpen: true }).setLngLat(at).setDOMContent(h('div', { class: 'pop' }, kids)).addTo(map); reveal(); }
+/** Slides the map until the whole popup shows between the search bar and the panel. */
+function reveal() {
+  const el = popup?.getElement(); if (!el) return; const r = el.getBoundingClientRect(), wide = !phone(), top = (document.querySelector('.search')?.getBoundingClientRect().bottom ?? 0) + 8, bottom = innerHeight - covered() - 8, left = wide ? pad().left : 8, right = innerWidth - 62;
+  const x = r.left < left ? r.left - left : Math.max(0, r.right - right), y = r.top < top ? r.top - top : Math.max(0, r.bottom - bottom); if (x || y) map.panBy([x, y], { duration: 250 });
+}
 const infoNodes = (i: Info) => [h('h3', null, i.title), ...i.rows.map((r) => h('p', { class: r.startsWith('CLOSED') ? 'err' : '' }, r)), i.note ? h('p', { class: 'note' }, i.note) : null, i.link && /^https?:\/\//.test(i.link) ? h('a', { href: i.link, target: '_blank', rel: 'noopener' }, 'More details') : null];
+/** The usual details, then a bar for each grade and, where several areas share a spot, a link to each. */
+function climbNodes(p: any): (HTMLElement | null | false)[] {
+  const i = readPin(p), chart = (name: string, s: typeof i.rope) => { if (!s || s.steps.length < 2) return null; const top = Math.max(...s.steps.map((g) => g.n)); return h('table', { class: 'grades' }, h('caption', null, name), s.steps.map((g) => h('tr', null, h('th', { scope: 'row' }, g.label), h('td', null, h('i', { style: `width:${Math.max(3, Math.round((g.n / top) * 100))}%` })), h('td', null, g.n)))); };
+  return [...infoNodes(overlayById('climbing')!.info(p)), chart('Climbs at each rope grade', i.rope), chart('Climbs at each boulder grade', i.boulder), chart('Climbs at each other grade', i.other),
+    i.areas.length > 1 && h('details', null, h('summary', null, `${i.areas.length} areas at this spot`), h('p', { class: 'muted' }, 'OpenBeta gives them one shared location, so each may be some way from the pin.'), h('ul', { class: 'areas' }, i.areas.map((a) => h('li', null, h('a', { href: areaUrl(a.id), target: '_blank', rel: 'noopener' }, a.name), ` ${a.n}`))))];
+}
 function poiInfo(p: any): Info {
   const k = POI_KINDS[p.kind]; return { title: p.name || k.name, link: p.website, note: p.desc, rows: [p.name && k.name, p.has && `Also mapped here: ${p.has}`, p.ele && `${p.ele} m`, p.capacity && `Capacity ${p.capacity}`, p.fee && `Fee: ${p.fee}`, p.access && `Access: ${p.access}`, p.seasonal && `Seasonal: ${p.seasonal}`, p.kind === 'water' && (p.drinking === 'yes' ? 'Mapped as drinkable' : p.drinking === 'no' ? 'Mapped as not drinkable' : 'Treat before drinking. Sources can dry up.')].filter(Boolean) };
 }
@@ -789,22 +861,41 @@ const crownInfo = async (at: LngLat) => overlayById('bc_land')!.info((await zone
 map.on('click', async (e) => {
   const at: LngLat = [e.lngLat.lng, e.lngLat.lat]; if (S.drawing) return addPoint(at);
   if (S.tool?.kind === 'measure') return setTool({ kind: 'measure', pts: [...S.tool.pts, at] }); if (S.tool?.kind === 'wind') return void openWind(at);
-  const crowd = map.queryRenderedFeatures(e.point, { layers: ['poi-group', 'bc_rec-group'] })[0]; if (crowd) { const z = await (map.getSource(crowd.source) as ml.GeoJSONSource).getClusterExpansionZoom(crowd.properties.cluster_id).catch(() => map.getZoom() + 2); return void map.easeTo({ center: (crowd.geometry as GeoJSON.Point).coordinates as LngLat, zoom: Math.min(z + .3, 15), offset: [0, -covered() / 2] }); }
+  const crowd = map.queryRenderedFeatures(e.point, { layers: ['poi-group', 'bc_rec-group', 'sightings-group', 'climbing-group'] })[0]; if (crowd) { const z = await (map.getSource(crowd.source) as ml.GeoJSONSource).getClusterExpansionZoom(crowd.properties.cluster_id).catch(() => map.getZoom() + 2); return void map.easeTo({ center: (crowd.geometry as GeoJSON.Point).coordinates as LngLat, zoom: Math.min(z + .3, 15), offset: [0, -covered() / 2] }); }
   if (S.tab === 'rules' && S.open) return void checkRules(at);
   const near = (l: string[]) => map.queryRenderedFeatures([[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]], { layers: l });
   const alt = near(['alt'])[0]; if (alt) { S.sel = alt.properties.i; drawRoute(); render(); return void loadTripTides(); }
-  const f = near(CLICKABLE).sort((a, b) => CLICKABLE.indexOf(a.layer.id) - CLICKABLE.indexOf(b.layer.id))[0]; if (!f) return;
+  const f = near(CLICKABLE).sort((a, b) => CLICKABLE.indexOf(a.layer.id) - CLICKABLE.indexOf(b.layer.id))[0], under = near(TRAILS).filter((x) => x.layer.id !== 'road' || ['minor', 'service', 'tertiary'].includes(x.properties.class))[0]; if (!f && !under) return;
+  if (!f) return void openTrail(at, under, []);
   const spot: LngLat = f.geometry.type === 'Point' ? (f.geometry.coordinates as LngLat) : at, s = f.source === 'saved' && S.saved.find((x) => x.id === f.properties.id);
-  if (s) return pop(spot, h('h3', null, s.name), s.kind === 'waypoint' && wpAbout(s) ? h('p', { class: 'muted' }, wpAbout(s)) : null, s.note ? h('p', { class: 'note' }, s.note) : null, photoStrip(s), goTo(spot, s.kind === 'waypoint' ? s.name : undefined), s.kind === 'waypoint' ? h('div', { class: 'row' }, btn('Edit waypoint', () => { popup?.remove(); editWaypoint(s); }), btn('Share', () => { popup?.remove(); share([s], s.name); }, { icon: 'export' })) : null);
+  if (s && isReport(s)) return pop(spot, h('h3', null, s.name), h('p', null, stars(s.report.stars), ` ${byText(s.report)} · ${dayLabel(s.report.date)} ${s.report.date.slice(0, 4)}`), s.report.cond ? h('p', null, condText(s.report)) : null, s.note ? h('p', { class: 'note' }, s.note) : null, h('div', { class: 'row' }, under && btn('Trail details', () => openTrail(spot, under, [])), s.report.mine && btn('Edit', () => { popup?.remove(); editReport(s); }), btn('Share', () => { popup?.remove(); share([s], `report on ${s.name}`); }, { icon: 'export' })), goTo(spot, s.name));
+  if (s) return pop(spot, h('h3', null, s.name), s.kind === 'waypoint' && wpAbout(s) ? h('p', { class: 'muted' }, wpAbout(s)) : null, s.note ? h('p', { class: 'note' }, s.note) : null, photoStrip(s), s.kind !== 'waypoint' ? reportsLine(reportsOf(S.saved, s.id)) : null, s.kind !== 'waypoint' ? h('div', { class: 'row' }, reportButtons(reportsOf(S.saved, s.id), s.name, () => newReport({ at, name: s.name, item: s.id })), under && btn('Trail details', () => openTrail(at, under, []))) : null, goTo(spot, s.kind === 'waypoint' ? s.name : undefined), s.kind === 'waypoint' ? h('div', { class: 'row' }, btn('Edit waypoint', () => { popup?.remove(); editWaypoint(s); }), btn('Share', () => { popup?.remove(); share([s], s.name); }, { icon: 'export' })) : null);
   if (f.source === 'poi' || f.source === 'poi-minor') { // symbols at a camp sit on top of each other until you zoom right in
     const others = [...new Set(near(['poi', 'poi-minor']).filter((x) => x.properties.kind !== f.properties.kind).map((x) => x.properties.name || POI_KINDS[x.properties.kind].name))];
     return pop(spot, ...infoNodes(poiInfo(f.properties)), others.length ? h('p', { class: 'muted' }, `Close by: ${others.slice(0, 5).join(', ')}`) : null, goTo(spot, f.properties.name || POI_KINDS[f.properties.kind].name));
   }
+  if (f.source === 'sightings') { // people stop at the same places, so pins pile up
+    const others = [...new Set(near(['sightings']).filter((x) => x.properties.id !== f.properties.id).map((x) => x.properties.name))].filter((n) => n !== f.properties.name);
+    return pop(spot, ...infoNodes(overlayById('sightings')!.info(f.properties)), others.length ? h('p', { class: 'muted' }, `Also seen here: ${others.slice(0, 6).join(', ')}`) : null, goTo(spot));
+  }
+  if (f.source === 'climbing') return pop(spot, ...climbNodes(f.properties), goTo(spot, f.properties.name));
   if (f.geometry.type === 'Point') return pop(spot, ...infoNodes(overlayById(f.source)!.info(f.properties)), goTo(spot));
   const seen = new Set<string>(), all: Info[] = []; // areas overlap, so list each one under the finger
   for (const x of [f, ...map.queryRenderedFeatures(e.point, { layers: CLICKABLE.filter((l) => l !== 'bc_land-crown' && overlayById(l)?.geom === 'fill') })]) { const i = x.layer.id === 'bc_land-crown' ? await crownInfo(at) : overlayById(x.source)!.info(x.properties); if (!seen.has(i.title) && all.length < 4) { seen.add(i.title); all.push(i); } }
+  if (under) return void openTrail(at, under, all);
   pop(spot, ...all.flatMap(infoNodes), goTo(spot));
 });
+/** What is mapped about the trail under a tap, your reports on it, then the areas it runs through. */
+async function openTrail(at: LngLat, drawn: ml.MapGeoJSONFeature, areas: Info[]) {
+  const body = h('div', { class: 'tight' }, h('p', { class: 'muted', role: 'status' }, 'Looking up this trail…')), want: TrailClass = drawn.layer.id === 'path' ? 'path' : drawn.layer.id === 'track' ? 'track' : 'road'; pop(at, body, ...areas.flatMap(infoNodes), goTo(at)); const mine = popup;
+  const reach = Math.max(15, (16 * 78271.5 * Math.cos((at[1] * Math.PI) / 180)) / 2 ** map.getZoom()), hit: TrailHit | null = await call('trail', { at, reach, want }).catch(() => null); if (popup !== mine || !mine?.isOpen()) return;
+  // without the trail data the map itself still knows the kind and whether it is paved
+  const t = hit?.tags ?? { highway: want === 'road' ? 'road' : want, ...(typeof drawn.properties.surface === 'string' && { surface: drawn.properties.surface }) }, on = { name: hit?.tags.name, ways: hit ? [hit.id, ...hit.ways] : [], at }, reports = hit ? reportsOn(S.saved, on) : [], title = trailTitle(t), type = trailType(t);
+  body.replaceChildren(h('h3', null, title), ...(t.name || t.ref ? [h('p', { class: 'muted' }, type)] : []), h('dl', { class: 'facts' }, trailFacts(t).filter((x) => hit || !x.none).flatMap((x) => [h('dt', null, x.name), h('dd', { class: x.none ? 'muted' : '' }, x.value)])),
+    h('small', { class: 'muted' }, hit ? 'From OpenStreetMap, for dry summer conditions. It can be wrong or out of date.' : navigator.onLine ? 'Trail grades are available in BC and Alberta, and in areas you have saved.' : "This trail's grades aren't saved on this device. Save the area before you go."), ...[reportsLine(reports)].filter((x): x is HTMLElement => !!x),
+    h('div', { class: 'row' }, reportButtons(reports, title, () => newReport({ at, name: title, way: hit?.id, trail: hit?.tags.name }))));
+  mine.setLngLat(at); reveal(); // the text has changed size, so let it find room again
+}
 async function newWaypoint(at: number[]) { const s = await waypointForm({ id: uid(), kind: 'waypoint', name: '', created: Date.now(), visible: true, coords: [at] }); if (s) await putWaypoint(s); }
 async function spotMenu(at: LngLat) {
   if (S.tool) return;
@@ -814,7 +905,7 @@ async function spotMenu(at: LngLat) {
 }
 map.on('contextmenu', (e) => spotMenu([e.lngLat.lng, e.lngLat.lat]));
 let hold = 0; map.on('touchstart', (e) => { clearTimeout(hold); if (e.points.length === 1) hold = window.setTimeout(() => spotMenu([e.lngLat.lng, e.lngLat.lat]), 600); }); for (const t of ['touchend', 'touchmove', 'touchcancel'] as const) map.on(t, () => clearTimeout(hold));
-map.on('mousemove', (e) => { if (!S.drawing && map.isStyleLoaded()) map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, { layers: CLICKABLE.filter((l) => !/^(bc|ab)_land/.test(l)) }).length ? 'pointer' : ''; });
+map.on('mousemove', (e) => { if (!S.drawing && map.isStyleLoaded()) map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, { layers: ['path', 'track', 'road-dirt', ...CLICKABLE.filter((l) => !/^(bc|ab)_land/.test(l))] }).length ? 'pointer' : ''; });
 map.on('dragstart', () => { S.track = false; locateB.classList.remove('on'); });
 let mv = 0; map.on('moveend', () => { clearTimeout(mv); mv = window.setTimeout(() => { const c = map.getCenter(); kvSet('view', { center: [c.lng, c.lat], zoom: map.getZoom() }); refreshOverlays(); if (S.tab === 'offline' && S.open && !S.dl) render(); }, 350); });
 
@@ -853,7 +944,7 @@ let sq = 0;
 async function search(online = false) {
   const q = searchIn.value.trim(), id = ++sq; searchOut.hidden = q.length < 2; if (q.length < 2) return;
   const hits: { name: string; kind: string; at: LngLat }[] = [], c = parseCoords(q), k = q.toLowerCase(); if (c) hits.push({ name: `${c[1].toFixed(5)}, ${c[0].toFixed(5)}`, kind: 'Coordinates', at: c });
-  for (const s of S.saved) if (s.name.toLowerCase().includes(k)) hits.push({ name: s.name, kind: s.kind === 'waypoint' && wpAbout(s) ? `Your waypoint · ${wpAbout(s)}` : `Saved ${s.kind}`, at: s.coords[0].slice(0, 2) as LngLat });
+  for (const s of S.saved) if (s.name.toLowerCase().includes(k)) hits.push({ name: s.name, kind: s.kind === 'waypoint' && wpAbout(s) ? `Your waypoint · ${wpAbout(s)}` : s.kind === 'report' ? 'Trip report' : `Saved ${s.kind}`, at: s.coords[0].slice(0, 2) as LngLat });
   for (const f of local.get('poi') ?? []) if (hits.length < 14 && f.properties!.name?.toLowerCase().includes(k)) hits.push({ name: f.properties!.name, kind: POI_KINDS[f.properties!.kind].name, at: (f.geometry as GeoJSON.Point).coordinates as LngLat });
   hits.push(...(await call('search', { q }).catch(() => []))); let note = '';
   if (online) try {

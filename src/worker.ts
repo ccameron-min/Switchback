@@ -7,6 +7,7 @@ import { packNames, unpack } from './routing/pack';
 import { buildNetwork, levelStructures, mergeNetworks, type Network, type OsmElement } from './routing/network';
 import { profileById, type Options } from './routing/profiles';
 import { RouteError, Router, typeLabel, type RoutePoint, type RouteResult } from './routing/router';
+import { findTrail, type TrailClass, type TrailHit } from './trail';
 import { placeFeature, poiExtra, poiKind } from './places.ts';
 import { decodeDem, loadTile, tileKey } from './tiles';
 
@@ -93,6 +94,7 @@ async function fillElevation(r: RouteResult, online: boolean) {
 
 interface Named { name: string; kind: string; at: LngLat }
 const NO_DATA = 'No trail data is saved here.', names = new Map<string, Named[]>();
+/** The last square of the network that was tapped. */ let near: { k: string; n: Promise<Network> } | undefined;
 const api = {
   async build({ region, texts }: { region: string; texts: string[] }) {
     const chunks = texts.map((t) => JSON.parse(t).elements as OsmElement[]), net = buildNetwork(chunks), features: GeoJSON.Feature[] = [], seen = new Set<string>();
@@ -136,8 +138,18 @@ const api = {
     for (const id of await d.getAllKeys('networks')) { const n = await d.get('networks', id); for (const w of n!.ways) { const name = w.tags.name; if (name?.toLowerCase().includes(k) && !hits.has(name)) { const i = w.nodes[w.nodes.length >> 1]; hits.set(name, { name, kind: typeLabel(w.tags), at: [n!.lon[i], n!.lat[i]] }); } } }
     const rank = (s: string) => (s.toLowerCase() === k ? 0 : s.toLowerCase().startsWith(k) ? 1 : 2); return [...hits.values()].sort((a, b) => rank(a.name) - rank(b.name) || a.name.length - b.name.length).slice(0, 12);
   },
+  /** The road or trail under a tap, from saved data first. Null when there is none, or nothing could be read. */
+  async trail({ at, reach, want }: { at: LngLat; reach: number; want?: TrailClass }): Promise<TrailHit | null> {
+    const x = Math.floor(lon2x(at[0], NET_Z)), y = Math.floor(lat2y(at[1], NET_Z)), k = `${x}-${y}`; let hit: TrailHit | null = null;
+    if ((await netIndex().catch(() => null))?.files[k]) {
+      if (near?.k !== k) { const n = loadTile('net', NET_Z, x, y, AbortSignal.timeout(20000)).then((b) => unpack(b, x * 512 + y)); near = { k, n }; n.catch(() => { if (near?.n === n) near = undefined; }); }
+      hit = await near.n.then((n) => findTrail(n, at, reach, want)).catch(() => null);
+    }
+    if (!hit) { const d = await db(); for (const r of await d.getAll('regions')) if (!hit && bboxContains(r.bbox, [...at, ...at])) { const n = await d.get('networks', r.id); if (n?.ways.length) hit = findTrail(n, at, reach, want); } }
+    return hit;
+  },
   async elevation({ at }: { at: LngLat }) { return elevation(at[0], at[1], true); },
-  async reset() { loaded = undefined; dem.clear(); coarse.clear(); names.clear(); },
+  async reset() { loaded = near = undefined; dem.clear(); coarse.clear(); names.clear(); },
 };
 self.onmessage = async (e: MessageEvent) => {
   if (e.data.base) { setBase(e.data.base); return; }
