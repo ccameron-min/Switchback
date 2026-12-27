@@ -1,19 +1,21 @@
 import { bearing, dist, gainLoss, haversine, project, type LngLat } from '../geo';
 import { BLOCKS_MOTOR, FORD, GATE, LOCKED, type Network, type Tags } from './network';
-import { isUnpaved, sacLevel, trackGrade, travelTime, type Options, type Profile } from './profiles';
+import { isUnpaved, paddleMode, sacLevel, trackGrade, travelTime, type Options, type Profile } from './profiles';
 
 export interface RoutePoint { at: LngLat; /** go straight from the previous point instead of following the network */ straight?: boolean; /** sleep here */ night?: boolean; name?: string; /** suggested by the app, so it may be replaced */ auto?: boolean }
 export interface Warning { kind: string; text: string; at: LngLat }
 export interface Cue { text: string; at: LngLat; dist: number }
+/** A stretch where the boat is out of the water. */
+export interface Carry { /** positions in coords */ from: number; to: number; distance: number; name: string; at: LngLat; /** `yes` is mapped as a portage, `maybe` is only a trail between two waters, `rough` has no trail at all */ kind: 'yes' | 'maybe' | 'rough'; hazards: string[] }
 export interface RouteResult {
   coords: number[][]; distance: number; time: number; gain: number; loss: number; offNetwork: number;
   surfaces: { name: string; distance: number }[]; warnings: Warning[]; cues: Cue[];
-  /** where each route point falls in coords */ stops: number[]; /** seconds since the start, one per coord */ clock: number[];
+  /** where each route point falls in coords */ stops: number[]; /** seconds since the start, one per coord */ clock: number[]; /** paddling only */ carries?: Carry[];
 }
 export class RouteError extends Error {}
 const MAX_SNAP = 3000, CELL = .004;
 
-interface Costs { speedF: Float32Array; speedB: Float32Array; pen: Float32Array; comp: Int32Array }
+interface Costs { speedF: Float32Array; speedB: Float32Array; pen: Float32Array; comp: Int32Array; opts: Options }
 interface Snap { seg: number; t: number; pt: LngLat; d: number }
 /** A segment travelled in direction dir (0 = a to b), covering positions from..to along it. */
 interface Step { seg: number; dir: 0 | 1; from: number; to: number }
@@ -56,7 +58,7 @@ export class Router {
     const W = this.net.ways.length, speedF = new Float32Array(W), speedB = new Float32Array(W), pen = new Float32Array(W);
     this.net.ways.forEach(({ tags: t }, i) => {
       const r = p.ride(t, o); if (!r) return;
-      pen[i] = Math.max(1, r.pen); speedF[i] = speedB[i] = r.speed;
+      pen[i] = Math.max(1, r.pen); speedF[i] = r.speed; speedB[i] = r.back ?? r.speed;
       if (p.kind !== 'motor' && p.kind !== 'bike') return;
       const ow = (p.kind === 'bike' && t['oneway:bicycle']) || t.oneway;
       if (ow === '-1') speedF[i] = 0;
@@ -67,14 +69,14 @@ export class Router {
     const find = (a: number) => { while (parent[a] !== a) a = parent[a] = parent[parent[a]]; return a; };
     for (let i = 0; i < this.segA.length; i++)
       if (pen[this.segWay[i]] && !this.blocked(p, this.segA[i]) && !this.blocked(p, this.segB[i])) parent[find(this.segA[i])] = find(this.segB[i]);
-    const comp = parent.map((_, i) => find(i)), c = { speedF, speedB, pen, comp };
+    const comp = parent.map((_, i) => find(i)), c = { speedF, speedB, pen, comp, opts: o };
     if (this.cache.size > 12) this.cache.delete(this.cache.keys().next().value!);
     this.cache.set(key, c); return c;
   }
   private blocked(p: Profile, n: number) { return p.kind === 'motor' && (this.net.flags[n] & (BLOCKS_MOTOR | LOCKED)) !== 0; }
 
   /** Nearest usable point on each connected network within reach. */
-  private snaps(at: LngLat, c: Costs): Map<number, Snap> {
+  private snaps(at: LngLat, c: Costs, strict = false): Map<number, Snap> {
     const best = new Map<number, Snap>(), { lon, lat } = this.net, cx = Math.floor(at[0] / CELL), cy = Math.floor(at[1] / CELL);
     const cellM = CELL * 111320 * Math.cos((at[1] * Math.PI) / 180), seen = new Set<number>();
     let nearest = Infinity;
@@ -91,6 +93,8 @@ export class Router {
           if (!old || q.d < old.d) best.set(c.comp[a], { seg: s, t: q.t, pt: q.pt, d: q.d });
         }
       }
+    // a boat can't cut across land to reach other water, so only what is right beside the point counts
+    if (strict) for (const [k, v] of best) if (v.d > nearest + 100) best.delete(k);
     return best;
   }
 
@@ -98,6 +102,7 @@ export class Router {
     const v = (dir ? c.speedB : c.speedF)[this.segWay[s]]; if (!v) return Infinity;
     const up = this.net.ele[this.segB[s]] - this.net.ele[this.segA[s]];
     const g = Number.isFinite(up) ? up / Math.max(this.segLen[s], 8) : 0;
+    if (p.kind === 'paddle') { const t = this.net.ways[this.segWay[s]].tags; return t.portage ? travelTime('foot', v, p.vmax, this.segLen[s] * frac, dir ? -g : g) : (this.segLen[s] * frac) / (v / 3.6); }
     return travelTime(p.kind, v, p.vmax, this.segLen[s] * frac, dir ? -g : g);
   }
 
@@ -148,7 +153,7 @@ export class Router {
       for (let i = 1; i < pts.length; i++) {
         if (pts[i].straight) { legs.push(null); continue; }
         const home = opts.loop && i === pts.length - 1, r = this.search(snaps[i - 1]!, snaps[i]!, p, c, home ? used : mult);
-        if (!r) throw new RouteError(`No ${p.name.toLowerCase()} route from point ${i} to ${home ? 'the start' : i + 1}. A one-way road, closure or the difficulty limit may be in the way.`);
+        if (!r) throw new RouteError(`No ${p.name.toLowerCase()} route from point ${i} to ${home ? 'the start' : i + 1}. ${p.kind === 'paddle' ? PADDLE_HINT : 'A one-way road, closure or the difficulty limit may be in the way.'}`);
         if (opts.loop) for (const s of r.steps) used.set(s.seg, 5); // steer the way home off the way out
         legs.push(r.steps);
       }
@@ -179,14 +184,14 @@ export class Router {
     for (let i = 0; i < pts.length - 1;) {
       if (pts[i + 1].straight) { i++; continue; }
       let j = i + 1; while (j + 1 < pts.length && !pts[j + 1].straight) j++;
-      const cands = pts.slice(i, j + 1).map((q) => this.snaps(q.at, c));
+      const cands = pts.slice(i, j + 1).map((q) => this.snaps(q.at, c, p.kind === 'paddle'));
       cands.forEach((m, k) => { if (!m.size) throw new RouteError(`Point ${i + k + 1} is more than ${MAX_SNAP / 1000} km from anything open to ${act}.`); });
       let best = Infinity, comp = -1;
       for (const id of cands[0].keys()) {
         let sum = 0; for (const m of cands) sum += m.get(id)?.d ?? Infinity;
         if (sum < best) { best = sum; comp = id; }
       }
-      if (comp < 0) throw new RouteError(`These points aren't connected for ${act} at this setting. Try another activity, a higher difficulty, or a straight-line segment.`);
+      if (comp < 0) throw new RouteError(p.kind === 'paddle' ? `No mapped water or portage joins these points. ${PADDLE_HINT}` : `These points aren't connected for ${act} at this setting. Try another activity, a higher difficulty, or a straight-line segment.`);
       cands.forEach((m, k) => { out[i + k] = m.get(comp)!; });
       i = j;
     }
@@ -196,18 +201,19 @@ export class Router {
   private describe(pts: RoutePoint[], snaps: (Snap | null)[], legs: (Step[] | null)[], p: Profile, c: Costs): RouteResult {
     const { net } = this, coords: number[][] = [], surf = new Map<string, number>(), warnings: Warning[] = [], cues: Cue[] = [], stops = [0], clock: number[] = [];
     let distance = 0, time = 0, offNetwork = 0, lastName: string | null = null, lastBearing = NaN;
-    const warned = new Set<string>();
+    const warned = new Set<string>(), water = p.kind === 'paddle', carries: Carry[] = [], against = new Map<string, { d: number; at: LngLat }>(), open = new Map<string, LngLat>(); let carry: (Carry & { cue: Cue; sure: number; unsure: number }) | null = null; let onRiver = false; // side channels often have no name
+    const land = () => { if (!carry) return; const { cue, sure, unsure, ...x } = carry; carry = null; if (x.kind !== 'rough' && unsure > sure / 2) x.kind = 'maybe'; x.to = coords.length - 1; cue.text = `${x.kind === 'rough' ? 'Get out and find a way around' : 'Take out and carry'} ${metres(x.distance)}${x.kind === 'rough' ? hazardText(x.hazards) : x.name ? ` on ${x.name}` : ''}`; if (x.distance >= 5) carries.push(x); };
     const warn = (kind: string, text: string, at: LngLat, key = kind + text) => { if (!warned.has(key)) { warned.add(key); warnings.push({ kind, text, at }); } };
     const add = (q: number[]) => { const l = coords[coords.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) { coords.push(q); clock.push(time); } };
     const tally = (k: string, d: number) => surf.set(k, (surf.get(k) ?? 0) + d);
     const straight = (a: LngLat, b: LngLat) => {
-      const d = dist(a, b); if (d < 1) return;
-      add(a); time += d / ((p.kind === 'motor' || p.kind === 'bike' ? 5 : 2.2) / 3.6);
-      add(b); distance += d; offNetwork += d; tally('Off-trail', d);
+      const d = dist(a, b); if (d < 1) return; if (water && d > 200) warn('line', `Straight line of ${metres(d)}, not checked for land, falls or rapids.`, a, `line${a}`);
+      add(a); time += d / ((p.kind === 'motor' || p.kind === 'bike' ? 5 : water ? 4 : 2.2) / 3.6);
+      add(b); distance += d; offNetwork += d; tally(water ? 'Straight line' : 'Off-trail', d);
     };
     legs.forEach((steps, i) => {
       const from = snaps[i], to = snaps[i + 1];
-      if (!steps) { cues.push({ text: 'Straight line, no mapped trail', at: pts[i].at, dist: distance }); straight(pts[i].at, pts[i + 1].at); lastName = null; lastBearing = NaN; stops.push(Math.max(0, coords.length - 1)); return; }
+      if (!steps) { land(); cues.push({ text: water ? 'Straight line, not checked for land or hazards' : 'Straight line, no mapped trail', at: pts[i].at, dist: distance }); straight(pts[i].at, pts[i + 1].at); lastName = null; lastBearing = NaN; stops.push(Math.max(0, coords.length - 1)); return; }
       if (from!.d > 25 && (i === 0 || pts[i].straight)) straight(pts[i].at, from!.pt);
       for (const s of steps) {
         const a = this.segA[s.seg], b = this.segB[s.seg], w = net.ways[this.segWay[s.seg]], t = w.tags;
@@ -215,9 +221,25 @@ export class Router {
         const at = (f: number) => [net.lon[a] + (net.lon[b] - net.lon[a]) * f, net.lat[a] + (net.lat[b] - net.lat[a]) * f, net.ele[a] + (net.ele[b] - net.ele[a]) * f];
         const p0 = at(s.from), p1 = at(s.to), here: LngLat = [p0[0], p0[1]], node = s.dir ? b : a;
         const name = wayName(t), br = bearing(p0, p1), turn = Number.isNaN(lastBearing) ? 0 : ((br - lastBearing + 540) % 360) - 180;
-        if (name !== lastName) cues.push({ text: lastName === null ? `Start on ${name}` : `${turnWord(turn)} onto ${name}`, at: here, dist: distance });
+        if (water) {
+          const mode = paddleMode(t, c.opts, s.dir === 1), kind = mode === 'rough' ? 'rough' : t.portage === 'yes' ? 'yes' : 'maybe', hz = t.hz ? `${t.hzname ?? HAZARD[t.hz]}` : '';
+          if (mode === 'paddle') { if (carry) { land(); lastName = null; onRiver = false; } }
+          else {
+            // a landing or a hazard at either end belongs to the carry beside it
+            if (!carry) { const cue: Cue = { text: '', at: here, dist: distance }; cues.push(cue); carry = { from: Math.max(0, coords.length - 1), to: 0, distance: 0, name: '', at: here, kind: 'yes', hazards: [], cue, sure: 0, unsure: 0 }; }
+            carry.distance += len; carry.name ||= t.portage ? t.name ?? '' : ''; if (kind === 'rough') carry.kind = kind; else if (t.portage === 'yes') carry.sure += len; else if (t.portage === 'maybe') carry.unsure += len; if (hz && !carry.hazards.includes(hz)) carry.hazards.push(hz);
+          }
+          if (mode === 'paddle') {
+            const on = t.name ?? (t.water === 'lake' ? 'unnamed lake' : onRiver ? lastName! : 'unnamed river'), run = t.hz === 'rapids';
+            onRiver = t.water === 'river'; if (on !== lastName) cues.push({ text: `${lastName === null ? 'Paddle' : 'Continue onto'} ${on}`, at: here, dist: distance }); lastName = on;
+            if (run) warn('rapids', `Rapids to run: ${t.hzname ?? `on ${on}`}, ${t.grade ? `grade ${t.grade.replace(/\s*;\s*/g, ' or ')}` : 'no grade mapped'}. Scout from shore first.`, here, 'rapids' + w.id);
+            if (+(t.open ?? 0) >= 600 && !open.has(on)) open.set(on, here);
+            if (t.intermittent === 'yes') warn('season', `${on}: can be dry for part of the year`, here);
+            if (t.water === 'river' && s.dir === 1) { const u = against.get(on); if (u) u.d += len; else against.set(on, { d: len, at: here }); }
+          }
+        } else if (name !== lastName) cues.push({ text: lastName === null ? `Start on ${name}` : `${turnWord(turn)} onto ${name}`, at: here, dist: distance });
         else if (Math.abs(turn) > 50 && this.adjStart[node + 1] - this.adjStart[node] > 2) cues.push({ text: `${turnWord(turn)} to stay on ${name}`, at: here, dist: distance });
-        lastName = name; lastBearing = br;
+        if (!water) lastName = name; lastBearing = br;
         if (s.from === s.dir) {
           if (net.flags[node] & FORD) warn('ford', 'Water crossing (ford)', here, 'ford' + node);
           if (p.kind === 'motor' && net.flags[node] & GATE) warn('gate', 'Gate, may be locked', here, 'gate' + node);
@@ -234,18 +256,32 @@ export class Router {
           else if (trackGrade(t) === 5) warn('terrain', `${name}: rough, unimproved track`, here);
           if (t.highway === 'track' && !t.motor_vehicle && !t.motorcar && !t.access) warn('access', 'Some tracks here have no mapped vehicle rules. Check signs and closures.', here);
         }
-        add(p0); time += this.segTime(s.seg, s.dir, frac, p, c); add(p1); distance += len; tally(surfaceLabel(t), len);
+        add(p0); time += this.segTime(s.seg, s.dir, frac, p, c); add(p1); distance += len; tally(water ? { paddle: t.water === 'lake' ? 'Lake' : 'River', carry: 'Portage', rough: 'Rough carry' }[paddleMode(t, c.opts, s.dir === 1)] : surfaceLabel(t), len);
       }
+      if (i === legs.length - 1 || !legs[i + 1]) land();
       if (to!.d > 25 && (i === legs.length - 1 || pts[i + 2].straight)) straight(to!.pt, pts[i + 1].at);
       stops.push(Math.max(0, coords.length - 1));
     });
     cues.push({ text: 'Arrive', at: pts[pts.length - 1].at, dist: distance });
-    const { gain, loss } = gainLoss(coords.map((q) => q[2] ?? NaN));
-    return { coords, distance, time, gain, loss, offNetwork, warnings, cues, stops, clock, surfaces: [...surf].map(([name, d]) => ({ name, distance: d })).sort((x, y) => y.distance - x.distance) };
+    const { gain, loss } = water ? carryClimb(coords, carries) : gainLoss(coords.map((q) => q[2] ?? NaN));
+    if (water) {
+      for (const [on, u] of against) if (u.d > 200) warn('current', `Upstream on ${on} for ${metres(u.d)}. The current may be too strong to paddle against.`, u.at);
+      if (open.size) warn('open', `Open water, over 300 m from shore: ${[...open.keys()].join(', ')}. Wind and waves can build fast.`, [...open.values()][0]);
+      for (const x of carries) if (x.kind === 'rough') warn('carry', `No trail is mapped ${x.hazards.length ? `around ${x.hazards.join(', ')}` : 'here'}, ${metres(x.distance)}. There may be no safe way past.`, x.at, 'carry' + x.from); else if (x.kind === 'maybe') warn('carry', `Possible portage, not confirmed: ${metres(x.distance)}${x.name ? ` on ${x.name}` : ''}`, x.at, 'carry' + x.from);
+      const w = ['carry', 'rapids', 'open', 'current']; warnings.sort((a, b) => +b.text.startsWith('No trail') - +a.text.startsWith('No trail') || w.indexOf(b.kind) - w.indexOf(a.kind) || 0);
+    }
+    return { ...(water && { carries }), coords, distance, time, gain, loss, offNetwork, warnings, cues, stops, clock, surfaces: [...surf].map(([name, d]) => ({ name, distance: d })).sort((x, y) => y.distance - x.distance) };
   }
 
   /** Named roads and trails, for offline search. */
 }
+
+const PADDLE_HINT = 'Try a higher setting, or add a straight line where you know a way through.';
+const HAZARD: Record<string, string> = { rapids: 'rapids', falls: 'a waterfall', dam: 'a dam', weir: 'a weir', tunnel: 'a tunnel or culvert' };
+const hazardText = (l: string[]) => (l.length ? `, past ${l.join(', ')}` : '');
+const metres = (d: number) => (d < 1000 ? `${Math.max(10, Math.round(d / 10) * 10)} m` : `${(d / 1000).toFixed(1)} km`);
+/** Climb on the carries only. Heights along water are mostly noise in the terrain data. */
+export function carryClimb(coords: number[][], carries: Carry[]) { let gain = 0, loss = 0; for (const x of carries) { const g = gainLoss(coords.slice(x.from, x.to + 1).map((q) => q[2] ?? NaN)); gain += g.gain; loss += g.loss; } return { gain, loss }; }
 
 const turnWord = (t: number) => { const a = Math.abs(t); return a < 25 ? 'Continue' : a > 150 ? 'Turn back' : `${a < 55 ? 'Bear' : a > 120 ? 'Sharp' : 'Turn'} ${t > 0 ? 'right' : 'left'}`; };
 export function typeLabel(t: Tags) {

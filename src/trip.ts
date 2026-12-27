@@ -9,7 +9,7 @@ export interface Day { from: number; to: number; start: string; end: string; dis
 export interface SavedTrip { start?: string; nights: { at: number; name?: string }[]; times: number[] }
 export interface Camp { at: LngLat; name: string; /** metres off the route */ off: number; /** position in the route's coords */ i: number }
 
-export const tripDefaults = (kind: string): TripPrefs => ({ on: false, ...(kind === 'motor' ? { by: 'h', max: 5 } : { by: 'km', max: kind === 'bike' ? 50 : 15 }) });
+export const tripDefaults = (kind: string): TripPrefs => ({ on: false, ...(kind === 'motor' ? { by: 'h', max: 5 } : { by: 'km', max: kind === 'bike' ? 50 : kind === 'paddle' ? 20 : 15 }) });
 /** Anything unreadable falls back to the default, so a half-typed number never breaks the plan. */
 export const cleanMax = (v: string, by: 'km' | 'h', dflt: number) => { const n = parseFloat(v); return Number.isFinite(n) && n > 0 ? Math.min(n, by === 'h' ? 24 : 1000) : dflt; };
 export const runningDistance = (c: number[][]) => { const o = [0]; for (let i = 1; i < c.length; i++) o.push(o[i - 1] + dist(c[i - 1], c[i])); return o; };

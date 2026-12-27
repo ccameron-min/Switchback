@@ -11,6 +11,12 @@ export function netIndex(): Promise<NetIndex> {
 }
 export const netUrl = (z: number, x: number, y: number) => appUrl(z ? `net/${x}-${y}.bin` : 'net/main.bin');
 
+/** The paddling network, built by scripts/water.py. It ships inside the app, so it always works offline. */
+export const WATER_Z = 7;
+let water: Promise<NetIndex> | undefined;
+export function waterIndex(): Promise<NetIndex> { water ??= fetch(appUrl('water/index.json')).then((r) => { if (!r.ok) throw new Error(`Water index: ${r.status}`); return r.json(); }); water.catch(() => { water = undefined; }); return water; }
+export const waterFile = (x: number, y: number) => fetch(appUrl(`water/${x}-${y}.pack`)).then((r) => { if (!r.ok) throw new Error(`Water data: ${r.status}`); return r.arrayBuffer(); });
+
 export interface Square { x: number; y: number }
 export function squaresIn(i: NetIndex, [w, s, e, n]: BBox): Square[] {
   const out: Square[] = [];
@@ -25,8 +31,8 @@ export function netSize(i: NetIndex, b: BBox) {
  * Which squares to load for a route: everything around the points when that is small enough for a phone. Otherwise the
  * squares nearest the points and the line between them, with the main roads filling in the rest (`main`).
  */
-export function squaresFor(i: NetIndex, points: LngLat[], budget: number): { squares: Square[]; main: boolean } {
-  const P = points.map((p) => [lon2x(p[0], NET_Z), lat2y(p[1], NET_Z)]), xs = P.map((p) => p[0]), ys = P.map((p) => p[1]), pad = .35; // about 17 km
+export function squaresFor(i: NetIndex, points: LngLat[], budget: number, z = NET_Z): { squares: Square[]; main: boolean } {
+  const P = points.map((p) => [lon2x(p[0], z), lat2y(p[1], z)]), xs = P.map((p) => p[0]), ys = P.map((p) => p[1]), pad = .35; // about 17 km
   // distance from a square to a point or leg, in squares; 0 when it is inside or within the padding
   const gap = (x: number, y: number, [px, py]: number[]) => Math.hypot(Math.max(x - px, 0, px - x - 1), Math.max(y - py, 0, py - y - 1));
   const all: (Square & { d: number; n: number })[] = [];

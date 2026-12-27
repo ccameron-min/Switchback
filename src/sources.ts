@@ -3,6 +3,8 @@ import { BC, clean, day, OGLBC, rows, type Overlay } from './overlay';
 import { LAND } from './land';
 import { NO_SHOOT } from './closures';
 import { CLIMBING } from './climbing';
+import { PADDLE } from './paddle';
+import { RIVERS } from './rivers';
 import { SIGHTINGS } from './sightings';
 import { ZONES } from './zones';
 
@@ -34,7 +36,7 @@ export const OVERLAYS: Overlay[] = [
   { id: 'protected', group: 'Roads, places and land', name: 'Parks & protected areas', about: 'Parks, ecological reserves and conserved land.', area: 'BC + AB', geom: 'fill', color: '#2f7d32', minzoom: 7, simplify: .0003,
     url: 'https://maps-cartes.ec.gc.ca/arcgis/rest/services/CWS_SCF/CPCAD/MapServer/0', fields: ['NAME_E', 'TYPE_E', 'OWNER_E', 'MGMT_E'], credit: 'Environment and Climate Change Canada, CPCAD (Open Government Licence - Canada)',
     info: (p) => ({ title: p.NAME_E || 'Protected area', rows: rows(p.TYPE_E, p.MGMT_E && `Managed by ${p.MGMT_E}`) }) },
-  ...ZONES, SIGHTINGS, CLIMBING,
+  ...ZONES, SIGHTINGS, CLIMBING, RIVERS, PADDLE,
 ];
 export const GROUPS = [...new Set(OVERLAYS.map((o) => o.group))];
 /** Layers an area download has to fetch. The others ship with the app. */

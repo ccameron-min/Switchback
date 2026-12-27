@@ -1,12 +1,12 @@
 import { db } from './db';
 import { setBase } from './base';
 import { bboxContains, dist, gainLoss, lat2y, lon2x, type BBox, type LngLat } from './geo';
-import { MAIN, NET_Z, netIndex, squaresFor, squaresIn } from './netfiles';
+import { MAIN, NET_Z, netIndex, squaresFor, squaresIn, WATER_Z, waterFile, waterIndex } from './netfiles';
 import { DEM_MIN } from './majors';
 import { packNames, unpack } from './routing/pack';
 import { buildNetwork, levelStructures, mergeNetworks, type Network, type OsmElement } from './routing/network';
 import { profileById, type Options } from './routing/profiles';
-import { RouteError, Router, typeLabel, type RoutePoint, type RouteResult } from './routing/router';
+import { carryClimb, RouteError, Router, typeLabel, type RoutePoint, type RouteResult } from './routing/router';
 import { findTrail, type TrailClass, type TrailHit } from './trail';
 import { placeFeature, poiExtra, poiKind } from './places.ts';
 import { decodeDem, loadTile, tileKey } from './tiles';
@@ -64,6 +64,13 @@ async function getRouter(at: LngLat[]): Promise<Loaded> {
   const next: Loaded = { key, router: nets.length ? new Router(mergeNetworks(nets)) : null, gap, graded: new Set() };
   loaded = lost ? undefined : next; return next; // try again next time if something was missing
 }
+/** Rivers, lakes and portages around a route. They come with the app, so nothing has to be saved first. */
+let wet: Loaded | undefined;
+async function getWater(at: LngLat[]): Promise<Loaded> {
+  const { squares } = squaresFor(await waterIndex(), at, BUDGET, WATER_Z), key = JSON.stringify(squares); if (wet?.key === key) return wet;
+  const nets = await Promise.all(squares.map(async ({ x, y }) => unpack(await waterFile(x, y), x * 512 + y)));
+  return (wet = { key, router: nets.length ? new Router(mergeNetworks(nets)) : null, gap: false, graded: new Set() });
+}
 /** Reads heights for every point of the network in the squares a route passes through. Says whether there was anything new. */
 async function grade(l: Loaded, routes: RouteResult[], online: boolean): Promise<boolean> {
   const n = l.router!.net, keyAt = (lon: number, lat: number) => `${Math.floor(lon2x(lon, Z))}/${Math.floor(lat2y(lat, Z))}`;
@@ -89,7 +96,9 @@ async function fillElevation(r: RouteResult, online: boolean) {
   for (const c of out) if (!Number.isFinite(c[2])) { const e = await elevation(c[0], c[1], online); if (Number.isFinite(e)) c[2] = e; else c.length = 2; }
   const bare = out.filter((c) => c.length < 3).length;
   if (bare > out.length * .05) r.warnings.push({ kind: 'climb', text: bare === out.length ? 'No terrain is saved here, so climb is missing and times are for flat ground.' : 'Terrain is missing for part of this route, so climb and time are too low.', at: out[0].slice(0, 2) as LngLat });
-  return { ...r, coords: out, clock, stops: r.stops.map((i) => moved[i] ?? 0), ...gainLoss(out.map((c) => c[2] ?? NaN)) };
+  const carries = r.carries?.map((x) => ({ ...x, from: moved[x.from] ?? 0, to: moved[x.to] ?? 0 })), base = { ...r, coords: out, clock, stops: r.stops.map((i) => moved[i] ?? 0) };
+  if (carries) return { ...base, carries, ...carryClimb(out, carries) };
+  return { ...base, ...gainLoss(out.map((c) => c[2] ?? NaN)) };
 }
 
 interface Named { name: string; kind: string; at: LngLat }
@@ -113,7 +122,7 @@ const api = {
   },
   async route(m: { points: RoutePoint[]; profile: string; opts: Options; loop: boolean }) {
     const p = profileById(m.profile), net = m.points.slice(1).some((q) => !q.straight), online = navigator.onLine;
-    const l = net ? await getRouter(m.points.map((q) => q.at)) : null; if (net && !l!.router) throw new RouteError(NO_DATA);
+    const l = net ? await (p.kind === 'paddle' ? getWater : getRouter)(m.points.map((q) => q.at)) : null; if (net && !l!.router) throw new RouteError(p.kind === 'paddle' ? 'Paddling routes only cover BC and Alberta.' : NO_DATA);
     const r = l?.router ?? new Router(buildNetwork([])), go = () => r.route(m.points, p, m.opts, { loop: m.loop, alternatives: 2 });
     let out: RouteResult[];
     try { out = go(); } catch (e) { throw l?.gap && e instanceof RouteError ? new RouteError(NO_DATA) : e; }
@@ -149,7 +158,7 @@ const api = {
     return hit;
   },
   async elevation({ at }: { at: LngLat }) { return elevation(at[0], at[1], true); },
-  async reset() { loaded = near = undefined; dem.clear(); coarse.clear(); names.clear(); },
+  async reset() { loaded = near = wet = undefined; dem.clear(); coarse.clear(); names.clear(); },
 };
 self.onmessage = async (e: MessageEvent) => {
   if (e.data.base) { setBase(e.data.base); return; }

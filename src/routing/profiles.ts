@@ -1,9 +1,9 @@
 import type { Tags } from './network';
 
-export type Kind = 'foot' | 'bike' | 'motor' | 'snow' | 'horse';
+export type Kind = 'foot' | 'bike' | 'motor' | 'snow' | 'horse' | 'paddle';
 export interface Options { difficulty: 1 | 2 | 3; avoidFerries: boolean; avoidHighways: boolean }
 /** speed: km/h on the flat. pen: how much worse than ideal (>=1); steers the choice without changing the time estimate. */
-export interface Ride { speed: number; pen: number }
+export interface Ride { speed: number; pen: number; /** km/h the other way, when that differs */ back?: number }
 export interface Profile {
   id: string; name: string; group: string; kind: Kind; vmax: number;
   /** names for the three difficulty settings, or null when difficulty doesn't apply */
@@ -150,6 +150,17 @@ const wheelchair = (t: Tags): Ride | null => {
   return { speed: 4, pen: (ROAD.test(h) ? 1.8 : 1.1) * (t.surface ? 1 : 1.4) };
 };
 
+/** How a paddling route covers a stretch: on the water, on a mapped trail, or round a hazard with no trail. `up` is against the current. */
+export function paddleMode(t: Tags, o: Options, up: boolean): 'paddle' | 'carry' | 'rough' { return t.portage ? 'carry' : t.hz && !(t.hz === 'rapids' && o.difficulty === 3 && !up) ? 'rough' : 'paddle'; }
+/** Rivers are drawn downstream. How far a lake crossing may stray from shore depends on the setting. */
+const paddle = (t: Tags, o: Options): Ride | null => {
+  if (t.portage) return NO.test(t.access ?? '') ? null : { speed: 3, pen: restricted(t.access ?? '') * (t.portage === 'maybe' ? 2.2 : 1.4) };
+  if (t.water === 'lake') { const open = +(t.open ?? 0); return open > [300, 600, 1300][o.difficulty - 1] ? null : { speed: 5, pen: 1 + open / 4000 }; }
+  if (t.water !== 'river') return null;
+  if (t.hz) return o.difficulty === 1 ? null : t.hz === 'rapids' && o.difficulty === 3 ? { speed: 7, back: 1.2, pen: 1.8 } : { speed: 1.2, pen: 4 };
+  return { speed: 7, back: 2.5, pen: t.intermittent === 'yes' ? 3 : 1 };
+};
+
 const HIKE: Profile['levels'] = ['Easy trails', 'Mountain', 'Alpine'];
 const RIG: Profile['levels'] = ['Easy', 'Moderate', 'Hard'];
 const P = (id: string, name: string, group: string, kind: Kind, vmax: number, levels: Profile['levels'], ride: Profile['ride']): Profile => ({ id, name, group, kind, vmax, levels, ride });
@@ -166,6 +177,7 @@ export const PROFILES: Profile[] = [
   P('moto', 'Dual sport / dirt bike', 'Motorized', 'motor', 120, RIG, motor({ keys: ['motorcycle', 'ohv'], rough: 2, dirt: 2, trails: true })),
   P('atv', 'ATV / side-by-side', 'Motorized', 'motor', 45, RIG, motor({ keys: ['atv', 'ohv'], rough: 2, dirt: 2, trails: true, cap: 45, offHighway: true })),
   P('car', 'Car / RV', 'Motorized', 'motor', 120, ['Maintained', 'Some gravel', 'Any passable'], motor({ keys: ['motorcar'], rough: 0, dirt: .7 })),
+  P('paddle', 'Canoe / kayak', 'On the water', 'paddle', 8, ['Mapped trails only', 'Rough carries', 'Run rapids'], paddle),
   P('mtb', 'Mountain biking', 'Cycling', 'bike', 40, ['Green / blue', 'Blue / black', 'Expert'], bike('mtb')),
   P('gravel', 'Gravel / bikepacking', 'Cycling', 'bike', 45, RIG, bike('gravel')),
   P('roadbike', 'Road cycling', 'Cycling', 'bike', 55, null, bike('road')),

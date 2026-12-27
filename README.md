@@ -13,6 +13,8 @@ npm run preview     # http://localhost:4173
 npm test
 npm run land -- CACHE_FOLDER   # refresh BC land ownership (1.5 million parcels), then rebuild
 npm run places      # refresh camps, outhouses, water and cabins from OpenStreetMap (slow), then rebuild
+npm run paddle      # refresh rapids, waterfalls, dams and boat launches from OpenStreetMap, then rebuild
+npm run water -- FOLDER   # rebuild the paddling network, after scripts/network.py, from the same Geofabrik files (needs numpy, scipy, shapely and osmium)
 npm run closures -- FOLDER   # rebuild BC no-hunting and no-shooting areas from a folder of the province's PDF maps (needs Python with numpy, shapely, pyproj and pymupdf)
 npm run zones       # refresh the built-in zone boundaries from the official servers, then rebuild
 ```
@@ -74,6 +76,9 @@ To make one, bump the version in `package.json` and `android/app/build.gradle`, 
 | `src/trail.ts` | Trail details: finds the road or trail under a tap in the routing network and puts its OpenStreetMap grades in plain words. Gaps say so |
 | `src/reports.ts` | Trip reports: rating, date, conditions and comment, about a mapped trail or a saved line. Shared as GPX with an extension; an import skips copies and never replaces your own |
 | `src/climbing.ts` | Climbing areas with climb counts and grades, from OpenBeta |
+| `scripts/water.py` | Builds the paddling network in `public/water`: rivers cut at hazards, lines across lakes, and portages found from the trail network. Used by the `paddle` profile in `src/routing/` |
+| `src/paddle.ts` | Rapids, waterfalls, dams, weirs and boat launches, built by `scripts/paddle.mjs` |
+| `src/rivers.ts` | River gauges: level, flow, trend and the last two days |
 | `src/sightings.ts` | Animals, fish and mushrooms seen nearby, from iNaturalist |
 | `src/photos.ts` | Waypoint photos: shrunk to 1,600 pixels, which also drops the location stored in them, and kept on the device |
 | `src/backup.ts` | Back up and Restore: one compressed file with waypoints, photos, routes, tracks and settings. Restoring merges and never deletes |
@@ -145,6 +150,7 @@ Map lookups go to saved areas first, then recently viewed tiles, then the networ
 | Natural Resources Canada | National park boundaries | Open Government Licence – Canada |
 | Alberta fisheries regulations map service | Where listed waters are | Open Government Licence – Alberta |
 | OpenStreetMap via Geofabrik | Routing network for BC and Alberta, hosted with the app | ODbL. A snapshot: rerun `scripts/network.py` to update it |
+| OpenStreetMap via Geofabrik, built in | Rivers, lakes and portages for paddling routes in BC and Alberta | ODbL. A snapshot: rerun `scripts/water.py` to update it |
 | OpenStreetMap via Overpass | Routing network and places outside BC and Alberta | ODbL. Shared volunteer servers, often busy |
 | AWS Terrain Tiles | Elevation, contours, hill shading, slope | Attribution |
 | NRCan Toporama | Government topo | Open Government Licence - Canada |
@@ -163,6 +169,8 @@ Map lookups go to saved areas first, then recently viewed tiles, then the networ
 | Open-Meteo, Avalanche Canada | Conditions, and wind at a spot | Open-Meteo's free tier is non-commercial. Wind lookups round the spot to about 1 km before sending it |
 | iNaturalist (live, and saved per area) | Sightings of game, birds, fish and fungi | Off until turned on. Only confirmed sightings under CC0 or CC BY, with the observer credited on each. Hidden and obscured places are left out. No photos, which have their own licences. One request at a time, 1.2 seconds apart, waiting a minute if told to slow down. The box around the map view is sent to iNaturalist |
 | OpenBeta (live, and saved per area) | Climbing areas, number of climbs, kinds and grades | Off until turned on. Its [About page](https://openbeta.io/about) puts all climbing content except photos in the public domain, so no photos are used. No request limits are published: the app asks once per view and keeps the answer for 10 minutes. The box around the map view is sent to OpenBeta |
+| OpenStreetMap via Overpass, built in | Rapids, waterfalls, dams, weirs and boat launches in BC and Alberta | ODbL. A snapshot: rerun `npm run paddle` to update it |
+| Environment and Climate Change Canada river gauges (live, and saved per area) | Level and flow at about 870 gauges in BC and Alberta | [Data servers licence](https://eccc-msc.github.io/open-data/en/licence/): free to use and adapt with the source named. Heavy use, about 86,400 requests a day, needs their agreement. The app keeps each answer for 5 minutes |
 | Nominatim | Online search | No search-as-you-type, so it only runs on request |
 
 Satellite, Open-Meteo, the tide predictions and possibly others would need replacing or licensing before this became a commercial product.
@@ -204,6 +212,9 @@ The form is in `src/feedback.ts`, opened from the Offline and Rules tabs. The ap
 - Trip reports only travel in files people send each other. There is no server, so there are no public reviews. A report on a trail that is later renamed and redrawn in OpenStreetMap keeps its pin but may stop showing in that trail's details.
 - Sightings show the newest 200 of each kind in view, or the newest 600 of each in a saved area, so busy places leave out older ones. They show where people looked, not where animals are.
 - Climbing areas are only as complete as OpenBeta: about 1,600 in BC and Alberta. It has no ice grades, about 6% of climbs have no grade, and about a fifth of the areas share a location with others, so the app joins those into one pin. Closures only show if someone put them in the area's name.
+- Paddling routes are for planning. They cover lakes and rivers, not the ocean or small streams. They can't see logjams, unmapped rapids, water levels or wind, and they trust the direction a river is drawn in. A portage marked as not confirmed is only a trail that joins two waters.
+- Rapids, falls, dams and launches are only what OpenStreetMap has. Most rapids have no name or grade, some hazards are missing, and long rapids get one pin at the middle with their length.
+- River readings are unchecked and can be hours late. Levels are heights on each gauge, not depths. Some gauges have no flow, and ice can throw readings off. The app never says a river is safe. Rising or falling means a change in flow of 5% or more over about 3 hours, or 2 cm where only the level is measured.
 - Photos are not included when a waypoint is shared or exported as GPX, only in backups.
 - Turn restrictions are not applied, so it is not a replacement for a city driving app.
 - Straight-line segments ignore climb in their time estimate.

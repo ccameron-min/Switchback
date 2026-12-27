@@ -10,8 +10,8 @@ android {
         minSdk 26
         targetSdk 35
         // keep in step with package.json (tests/android.test.ts checks): the code is major * 10000 + minor * 100 + patch
-        versionCode 500
-        versionName '0.5.0'
+        versionCode 600
+        versionName '0.6.0'
     }
     buildTypes { debug { applicationIdSuffix '.debug' } }
     compileOptions {

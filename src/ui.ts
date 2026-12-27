@@ -19,7 +19,7 @@ const P: Record<string, string> = {
   rules: 'M12 6c-2-2-5-2-9-2v14c4 0 7 0 9 2 2-2 5-2 9-2V4c-4 0-7 0-9 2zM12 6v14', close: 'M5 5l14 14M19 5 5 19', undo: 'M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3', swap: 'M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', warn: 'M12 4 2.500 20h19zM12 10v4m0 3v.01',
   ruler: 'M3 17 17 3l4 4L7 21zM7 13l2 2M10 10l2 2M13 7l2 2', wind: 'M3 9h11a3 3 0 1 0-3-3M3 14h15a3 3 0 1 1-3 3M3 19h6', camera: 'M4 8h4l2-3h4l2 3h4v11H4zM12 10a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7z', image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 9v.01',
   hike: 'M2 19 9 7l4 6.500L15.500 10 22 19z', truck: 'M4.500 16H3V9h9l3-4h3l3 5v6h-1.500M9.500 16h5M7 13.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5zM17 13.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z', target: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8.500a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7z',
-  fish: 'M3 12c4-6 10-6 14 0-4 6-10 6-14 0zM17 12l4-4v8zM7.500 11v.01', snow: 'M12 3v18M4.200 7.500l15.600 9M19.800 7.500l-15.600 9M9.500 4 12 6.500 14.500 4M9.500 20l2.500-2.500 2.500 2.500', sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2.500m0 15V22M2 12h2.500m15 0H22M5 5l1.800 1.800m10.400 10.400L19 19M19 5l-1.800 1.800M6.800 17.200 5 19', up: 'M5 15l7-7 7 7', arrow: 'M12 21V4M5 11l7-7 7 7', flag: 'M6 21V4h12l-3 4 3 4H6',
+  boat: 'M2.500 14h19c-1.500 3.500-5 5-9.500 5s-8-1.500-9.500-5zM8 14l7.500-10M14 3l3 2', fish: 'M3 12c4-6 10-6 14 0-4 6-10 6-14 0zM17 12l4-4v8zM7.500 11v.01', snow: 'M12 3v18M4.200 7.500l15.600 9M19.800 7.500l-15.600 9M9.500 4 12 6.500 14.500 4M9.500 20l2.500-2.500 2.500 2.500', sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2.500m0 15V22M2 12h2.500m15 0H22M5 5l1.800 1.800m10.400 10.400L19 19M19 5l-1.800 1.800M6.800 17.200 5 19', up: 'M5 15l7-7 7 7', arrow: 'M12 21V4M5 11l7-7 7 7', flag: 'M6 21V4h12l-3 4 3 4H6',
   moon: 'M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500z', refresh: 'M20 11a8 8 0 1 0-2 6M20 4v7h-7', export: 'M12 15V3m0 0L7 8m5-5 5 5M4 14v6h16v-6', eye: 'M2 12c5-8 15-8 20 0-5 8-15 8-20 0zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', eyeoff: 'M3 3l18 18M2 12c5-8 15-8 20 0', stop: 'M7 7h10v10H7z', down: 'M5 9l7 7 7-7', sound: 'M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M18.500 6.500a8 8 0 0 1 0 11', mute: 'M4 9v6h4l5 4V5L8 9zM16 9.500l5 5m0-5-5 5',
 };
 export function icon(n: string): SVGElement {
@@ -71,6 +71,11 @@ export function miniProfile(coords: number[][]): SVGElement | null {
   const p = v.map((z, i) => `${((i / (v.length - 1)) * 200).toFixed(1)},${(29 - ((z - lo) / span) * 26).toFixed(1)}`).join(' '); const s = svgNode('mini', '0 0 200 30', `<polygon points="0,30 ${p} 200,30"/><polyline points="${p}"/>`); s.setAttribute('preserveAspectRatio', 'none'); return s;
 }
 
+/** A line through readings over time. The scale covers at least `least`, so small wobbles stay small. */
+export function riverChart(l: { t: number; v: number }[], least: number): SVGElement {
+  const step = Math.max(1, Math.floor(l.length / 200)), use = l.filter((_, i) => i % step === 0 || i === l.length - 1), v = use.map((p) => p.v), hi = Math.max(...v), lo = Math.min(...v), span = Math.max(hi - lo, least, 1e-6), base = (hi + lo - span) / 2, t0 = use[0].t, w = Math.max(1, use[use.length - 1].t - t0);
+  const p = use.map((q) => `${(((q.t - t0) / w) * 200).toFixed(1)},${(47 - ((q.v - base) / span) * 44).toFixed(1)}`).join(' '), s = svgNode('river', '0 0 200 50', `<polygon points="0,50 ${p} 200,50"/><polyline points="${p}"/>`); s.setAttribute('preserveAspectRatio', 'none'); return s;
+}
 /** Elevation profile with a hover/touch/keyboard readout. */
 export function elevationChart(coords: number[][], cum: number[], onHover: (i: number | null) => void, nights: number[] = []): HTMLElement {
   const idx = coords.map((_, i) => i).filter((i) => Number.isFinite(coords[i][2])); if (idx.length < 2) return h('p', { class: 'muted' }, 'No elevation data for this line. Download the area to add it.');

@@ -8,6 +8,7 @@ export const MODES: Mode[] = [
   { id: '4x4', name: '4x4', icon: 'truck', about: 'Forest roads, vehicle closures and land ownership', overlays: [...LAND, 'bc_fsr', 'bc_fsr_safety', 'ab_trails', 'bc_mvp', 'bc_mvp_roads', 'ab_pluz', 'ab_ohv', 'bc_rec', ...FIRE], slope: false, profile: '4x4', topic: 'drive' },
   { id: 'hunt', name: 'Hunt', icon: 'target', about: __TRIAL__ ? 'Units, land ownership and leases' : 'Units, land ownership, leases and no-shooting areas', overlays: [...LAND, 'bc_grazing', 'ab_grazing', 'bc_noshoot', 'bc_noshoot_pins', 'bc_wmu', 'ab_wmu', 'bc_fsr', ...FIRE], slope: false, profile: 'hike', topic: 'hunt' },
   { id: 'fish', name: 'Fish', icon: 'fish', about: 'Fishing zones, conservation areas and rec sites', overlays: ['ab_fmz', 'natparks', 'pfma', 'rca', 'sturgeon', 'bc_rec', 'bc_fsr', ...FIRE], slope: false, profile: 'hike', topic: 'fish' },
+  { id: 'paddle', name: 'Paddle', icon: 'boat', about: 'Rapids, dams, launches and river levels', overlays: ['paddle', 'rivers', 'bc_rec', 'protected', ...FIRE], slope: false, profile: 'paddle', topic: 'fish' },
   { id: 'winter', name: 'Winter', icon: 'snow', about: 'Slope angle, and where sleds can go', overlays: ['bc_ama', 'bc_sled', 'bc_mvp', 'ab_pluz', 'bc_area', 'protected'], slope: true, profile: 'skitour', topic: 'sled' },
 ];
 export const modeById = (id: string) => MODES.find((m) => m.id === id);

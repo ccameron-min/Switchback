@@ -162,7 +162,7 @@ async function landAlong(pts: number[][], profile: string, mayBC: boolean, mayAB
     const k = own.some((p) => /^(private|mixed|unknown)$/.test(p.o)) ? 'private or unconfirmed land' : own.some((p) => p.o === 'nation') ? 'First Nations land' : own.some((p) => p.o === 'federal') ? 'federal land' : white ? "Alberta's White Area, where most land is private" : '';
     if (run && run.k === k) run.m += dist(pts[i - 1], pts[i]); else { close(); if (k) run = { k, m: 0, at: pts[i].slice(0, 2) as LngLat }; }
   }
-  close(); return [...sum].map(([k, v]) => ({ kind: 'closure', text: `About ${v.m < 1000 ? `${Math.round(v.m / 50) * 50} m` : `${(v.m / 1000).toFixed(1)} km`} crosses ${k}. Check that the road or trail is open to the public`, at: v.at }));
+  close(); return [...sum].map(([k, v]) => ({ kind: 'closure', text: `About ${v.m < 1000 ? `${Math.round(v.m / 50) * 50} m` : `${(v.m / 1000).toFixed(1)} km`} ${profile === 'paddle' ? `runs through ${k}. Check before you land, carry or camp there` : `crosses ${k}. Check that the road or trail is open to the public`}`, at: v.at }));
 }
 const ROUTE_LAYERS = ['bc_mvp', 'bc_ama', 'bc_sled', 'ab_pluz', 'ab_ohv', 'bc_parks', 'ab_fire', 'bc_area', 'bc_evac'], SLED_ONLY = ['bc_ama', 'bc_sled'];
 /** Closures a route passes through, plus a line naming any layer that couldn't be checked. */

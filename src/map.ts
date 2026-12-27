@@ -6,6 +6,7 @@ import { db } from './db';
 import { lat2y } from './geo';
 import { LAND_BOUNDS, LAND_Z0, LAND_Z1, OWNERS } from './land';
 import { OVERLAYS, POI_KINDS, REC_ICONS } from './sources';
+import { PADDLE_KINDS } from './paddle';
 import { SORTS } from './sightings';
 import { WP_TYPES } from './waypoints';
 import { decodeDem, loadTile, type TileSource } from './tiles';
@@ -49,6 +50,8 @@ export const ICONS: Record<string, string> = {
   cache: 'M4 7h16v11H4zm2 2v2.500h12V9zm4.500 4.500v2h3v-2z', shelter: 'M12 5 3 11h2v8h2v-8h10v8h2v-8h2z', ban: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm0 2.500c1.200 0 2.300.4 3.300 1.100l-7.700 7.700A5.500 5.500 0 0 1 12 6.500zm0 11c-1.200 0-2.300-.4-3.300-1.100l7.700-7.700A5.500 5.500 0 0 1 12 17.500z',
   parking: 'M8 5h5a4.500 4.500 0 0 1 0 9h-2v5H8zm3 3v3h2a1.500 1.500 0 0 0 0-3z', gate: 'M4 6h2.500v12H4zM17.500 6H20v12h-2.500zM6.500 8h11v2h-11zM6.500 13h11v2h-11z', aim: 'M11 3h2v3.100a6 6 0 0 1 4.900 4.900H21v2h-3.100a6 6 0 0 1-4.900 4.900V21h-2v-3.100A6 6 0 0 1 6.100 13H3v-2h3.100A6 6 0 0 1 11 6.100zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
   paw: 'M12 11.500c3 0 5 2.800 5 5S15 19 12 19s-5-.300-5-2.500 2-5 5-5zM5.500 8.500a1.800 2.200 0 1 0 .01 0zM9.500 4.500a1.800 2.200 0 1 0 .01 0zM14.500 4.500a1.800 2.200 0 1 0 .01 0zM18.500 8.500a1.800 2.200 0 1 0 .01 0z', fish: 'M3 12c3-5 9-6 13-1l5-3.500v9L16 13c-4 5-10 4-13-1zM7.500 10a1.200 1.200 0 1 0 .01 0z', boat: 'M3 14h18c-1 4-4 5-9 5s-8-1-9-5zM11 4v8.500H5.500zM13 6l4.500 6.500H13z',
+  up: 'M12 4l7 8h-4.500v8h-5v-8H5z', down: 'M12 20l-7-8h4.500V4h5v8H19z', flat: 'M4 8h16v3H4zM4 13.500h16v3H4z',
+  rapids: 'M3 8l3-3 3 3 3-3 3 3 3-3 3 3v3l-3-3-3 3-3-3-3 3-3-3-3 3zM3 15l3-3 3 3 3-3 3 3 3-3 3 3v3l-3-3-3 3-3-3-3 3-3-3-3 3z', falls: 'M3 4.500h8v3H3zM11 4.500c5.500 0 8 2.500 8 7.500v3.500h-2.600V12c0-3-1.700-4.500-5.400-4.500zM11 9c2.500 0 3.600 1.200 3.600 3.500v3H12v-3c0-.700-.300-1-1-1zM3 20l3-3 3 3 3-3 3 3 3-3 3 3v1.500H3z', dam: 'M10 4h5l4 16h-9zM3 7h5.500v2.500H3zM3 11.500h5.500V14H3zM3 16h5.500v2.500H3z',
   climb: 'M3 20 8 5l4 3 2-4 7 16h-6l-2-5-2.500 2L9 20z',
   bird: 'M4 11c2.500-4 7-5 10-3l1.500-1.800a2.600 2.600 0 0 1 4.300 1.600L22 9l-2.200 1c0 4-3 7-7 7H9.500L4 19.500 6.200 16C4.200 15 3.300 13.500 4 11z', mushroom: 'M4 12c0-5 4-8 8-8s8 3 8 8zm5.500 1.500h5l1 6.500h-7z', note: 'M5 5h14v10h-7l-4 4v-4H5zm3 3v1.500h8V8zm0 3v1.500h5V11z', dot: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', hazard: 'M10.500 5h3l-.5 9h-2zM10.500 16h3v3h-3z', fire: 'M12 3c1 4 6 6 5 12-.5 3-3 5-5 5s-5-2-5-5c0-2 1-3 2-4 0 2 1 3 2 3 1-3-1-6 1-11z', pin: 'M12 4l2.400 5 5.600.7-4 4 1 5.800-5-2.800-5 2.800 1-5.800-4-4 5.600-.7z',
 };
@@ -73,7 +76,7 @@ const solid: any = ['all', ['!=', ['get', 'surface'], 'unpaved'], ['!', cls('tra
 
 const single: any = ['!', ['has', 'point_count']];
 /** Layers with so many pins that they are grouped. */
-const crowds = ['bc_rec', 'sightings', 'climbing'];
+const crowds = ['bc_rec', 'sightings', 'climbing', 'rivers', 'paddle'];
 /** The numbered circles standing in for a crowd of pins. */
 const group = (id: string, color: string, minzoom: number): any[] => [
   { id: `${id}-group`, type: 'circle', source: id, minzoom, filter: ['has', 'point_count'], paint: { 'circle-color': ['case', ['==', ['coalesce', ['get', 'shut'], 0], 1], '#b91c1c', color], 'circle-opacity': .82, 'circle-radius': ['step', ['get', 'point_count'], 11, 10, 14, 50, 17], 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.500 } },
@@ -134,8 +137,8 @@ function style(): ml.StyleSpecification {
     { id: 'poi-minor', type: 'symbol', source: 'poi-minor', minzoom: 12.500, layout: { 'icon-image': ['concat', 'poi-', ['get', 'kind']], 'icon-size': zw(12, .3, 15, .46), 'icon-overlap': ['step', ['zoom'], 'never', 14, 'always'], 'symbol-sort-key': ['get', 'rank'], 'text-field': ['step', ['zoom'], '', 14, ['get', 'name']], 'text-font': R, 'text-size': 11, 'text-offset': [0, 1.200], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 8 }, paint: { 'text-color': '#22302a', ...halo } },
     ...group('poi', '#3f6b58', 9),
     { id: 'poi', type: 'symbol', source: 'poi', minzoom: 9, filter: single, layout: { 'icon-image': ['concat', 'poi-', ['get', 'kind']], 'icon-size': zw(10, .34, 15, .5), 'symbol-sort-key': ['get', 'rank'], 'icon-overlap': ['step', ['zoom'], 'never', 13, 'always'], 'text-field': ['step', ['zoom'], '', 13, ['get', 'name']], 'text-font': R, 'text-size': 11, 'text-offset': [0, 1.200], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 8 }, paint: { 'text-color': '#22302a', ...halo } },
-    ...group('bc_rec', '#1d7a46', 0), ...group('sightings', '#475569', 0), ...group('climbing', '#b4235a', 0),
-    ...OVERLAYS.filter((o) => o.geom === 'point').map((o) => ({ id: o.id, type: 'symbol', source: o.id, ...(crowds.includes(o.id) && { filter: single }), minzoom: o.id === 'bc_noshoot_pins' ? 7 : 0, layout: { visibility: 'none', 'icon-image': o.id === 'sightings' ? ['concat', 'sight-', ['get', 'sort']] : ['case', ['==', ['get', 'CLOSURE_IND'], 'Y'], 'closed', ...(o.id === 'bc_rec' ? [['>', ['to-number', ['get', 'DEFINED_CAMPSITES'], 0], 0], 'rec-camp', ['in', 'trail', ['downcase', ['coalesce', ['get', 'PROJECT_TYPE'], '']]], 'rec-trail', 'rec-day'] : [o.id])], 'icon-size': .5, 'icon-allow-overlap': !crowds.includes(o.id),
+    ...group('bc_rec', '#1d7a46', 0), ...group('sightings', '#475569', 0), ...group('climbing', '#b4235a', 0), ...group('rivers', '#0b63a5', 0), ...group('paddle', '#a34a12', 7),
+    ...OVERLAYS.filter((o) => o.geom === 'point').map((o) => ({ id: o.id, type: 'symbol', source: o.id, ...(crowds.includes(o.id) && { filter: single }), minzoom: ['bc_noshoot_pins', 'paddle'].includes(o.id) ? 7 : 0, layout: { visibility: 'none', ...(o.id === 'paddle' && { 'icon-overlap': ['step', ['zoom'], 'never', 13, 'always'], 'symbol-sort-key': ['match', ['get', 'k'], ['dam', 'weir'], 0, 'falls', 1, 'rapids', 2, 3] }), 'icon-image': o.id === 'paddle' ? ['concat', 'paddle-', ['get', 'k']] : o.id === 'rivers' ? ['concat', 'river-', ['get', 'pin']] : o.id === 'sightings' ? ['concat', 'sight-', ['get', 'sort']] : ['case', ['==', ['get', 'CLOSURE_IND'], 'Y'], 'closed', ...(o.id === 'bc_rec' ? [['>', ['to-number', ['get', 'DEFINED_CAMPSITES'], 0], 0], 'rec-camp', ['in', 'trail', ['downcase', ['coalesce', ['get', 'PROJECT_TYPE'], '']]], 'rec-trail', 'rec-day'] : [o.id])], 'icon-size': .5, 'icon-allow-overlap': !crowds.includes(o.id),
       'text-field': ['step', ['zoom'], '', 12, ['coalesce', ['get', 'PROJECT_NAME'], ['get', 'ALERT_TYPE'], ['get', 'INCIDENT_NAME'], ['get', 'name'], '']], 'text-font': B, 'text-size': 11, 'text-offset': [0, 1.300], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 8 }, paint: { 'text-color': o.color, ...halo } })),
     { id: 'saved-point', type: 'symbol', source: 'saved', filter: ['==', ['geometry-type'], 'Point'], layout: { 'icon-image': ['coalesce', ['get', 'icon'], 'waypoint'], 'icon-size': .55, 'icon-allow-overlap': true, 'text-field': ['get', 'name'], 'text-font': B, 'text-size': 12, 'text-offset': [0, 1.300], 'text-anchor': 'top', 'text-optional': true }, paint: { 'text-color': '#5b2a7a', ...halo } },
     { id: 'wind', type: 'fill', source: 'wind', paint: { 'fill-color': '#f97316', 'fill-opacity': .38 } },
@@ -149,7 +152,7 @@ function style(): ml.StyleSpecification {
     { id: 'hover', type: 'circle', source: 'hover', paint: { 'circle-radius': 6, 'circle-color': '#fff', 'circle-stroke-color': '#d0156b', 'circle-stroke-width': 3 } },
   ];
   // crowded pins are drawn as one numbered circle until there is room for them. A red circle has a closed site in it.
-  const crowd: Record<string, object> = { poi: { cluster: true, clusterRadius: 44, clusterMaxZoom: 11, clusterMinPoints: 3 }, bc_rec: { cluster: true, clusterRadius: 44, clusterMaxZoom: 11, clusterMinPoints: 3, clusterProperties: { shut: ['max', ['case', ['==', ['get', 'CLOSURE_IND'], 'Y'], 1, 0]] } }, sightings: { cluster: true, clusterRadius: 44, clusterMaxZoom: 12, clusterMinPoints: 3 }, climbing: { cluster: true, clusterRadius: 44, clusterMaxZoom: 12, clusterMinPoints: 3 } };
+  const crowd: Record<string, object> = { poi: { cluster: true, clusterRadius: 44, clusterMaxZoom: 11, clusterMinPoints: 3 }, bc_rec: { cluster: true, clusterRadius: 44, clusterMaxZoom: 11, clusterMinPoints: 3, clusterProperties: { shut: ['max', ['case', ['==', ['get', 'CLOSURE_IND'], 'Y'], 1, 0]] } }, sightings: { cluster: true, clusterRadius: 44, clusterMaxZoom: 12, clusterMinPoints: 3 }, climbing: { cluster: true, clusterRadius: 44, clusterMaxZoom: 12, clusterMinPoints: 3 }, rivers: { cluster: true, clusterRadius: 36, clusterMaxZoom: 8, clusterMinPoints: 4 }, paddle: { cluster: true, clusterRadius: 44, clusterMaxZoom: 11, clusterMinPoints: 3 } };
   const gj = (id: string, attribution?: string) => [id, { type: 'geojson', data: FC(), ...crowd[id], ...(attribution ? { attribution } : {}) }];
   return {
     version: 8, glyphs: 'glyph://{fontstack}/{range}', layers,
@@ -211,6 +214,8 @@ export function createMap(container: HTMLElement, view: { center: [number, numbe
   for (const [k, p] of Object.entries(POI_KINDS)) map.addImage(`poi-${k}`, icon(p.icon, p.color), { pixelRatio: 1 });
   for (const o of OVERLAYS) if (o.icon) map.addImage(o.id, icon(o.icon, o.color));
   for (const [k, p] of Object.entries(REC_ICONS)) map.addImage(`rec-${k}`, icon(p.icon, p.color));
+  for (const [k, n] of [['up', 'up'], ['down', 'down'], ['flat', 'flat'], ['none', 'drop']]) map.addImage(`river-${k}`, icon(n, k === 'none' ? '#5b6b78' : '#0b63a5'));
+  for (const [k, p] of Object.entries(PADDLE_KINDS)) map.addImage(`paddle-${k}`, icon(p.icon, p.color));
   for (const [k, p] of Object.entries(SORTS)) map.addImage(`sight-${k}`, icon(p.icon, p.color));
   map.addImage('closed', icon('hazard', '#b91c1c')); map.addImage('waypoint', icon('pin', '#6b2f8f', true)); map.addImage('report', icon('note', '#b45309', true)); for (const [k, p] of Object.entries(WP_TYPES)) map.addImage(`wp-${k}`, icon(p.icon, p.color, true));
   return map;

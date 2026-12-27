@@ -24,11 +24,12 @@ import { MARGIN, crossingsOn, passTimes, tidalCrossings, tidalText, type Crossin
 import { ACTIVITIES, cleanTags, cleanType, liveFilter, matches, tagCounts, UNTAGGED, WP_TYPES } from './waypoints';
 import { allReports, average, byText, CONDITIONS, condText, isReport, reportsOf, reportsOn, starText, takeIn, validDay, withReports, type Report, type ReportItem } from './reports';
 import { areaUrl, readPin } from './climbing';
+import { amount, history, newest, withPins } from './rivers';
 import { cleanSorts, SORTS, sightingsIn } from './sightings';
 import { trailFacts, trailTitle, trailType, type TrailClass, type TrailHit } from './trail';
 import { BANS } from './closures';
 import { DOWNLOADABLE, fetchOverlay, GROUPS, loadBundled, overlayById, OVERLAYS, POI_KINDS, REC_ICONS, type Info, OPT_IN } from './sources';
-import { ago, area, ask, btn, dur, elevationChart, h, icon, iconBtn, km, mb, miniProfile, mtr, segmented, shapeThumb, toast, toggle } from './ui';
+import { ago, area, ask, btn, dur, elevationChart, h, icon, iconBtn, km, mb, miniProfile, riverChart, mtr, segmented, shapeThumb, toast, toggle } from './ui';
 import { MODES, modeOf, withMode, type Mode } from './modes';
 import { ahead, compass, cone, fetchWind, windAt, type Wind } from './wind';
 import { dropUnused, getPhoto, keepPhoto, MAX_PHOTOS, photoImg, readPhoto, type Photo } from './photos';
@@ -127,7 +128,7 @@ function render() {
 type Parts = (HTMLElement | null | false)[];
 
 function planTab(): Parts {
-  const p = profileById(S.plan.profile), n = S.plan.points.length, r = S.results[S.sel], set = (o: Partial<Plan>) => { Object.assign(S.plan, o); replan(); };
+  const p = profileById(S.plan.profile), wet = p.kind === 'paddle', n = S.plan.points.length, r = S.results[S.sel], set = (o: Partial<Plan>) => { Object.assign(S.plan, o); replan(); };
   const pickList = h('div', { class: 'acts', hidden: !S.picking }, [...new Set(PROFILES.map((x) => x.group))].map((g) => h('fieldset', null, h('legend', null, g),
     PROFILES.filter((x) => x.group === g).map((x) => h('button', { type: 'button', 'aria-pressed': String(x === p), onclick: () => { S.picking = false; set({ profile: x.id, ...(S.plan.trip && x.kind !== p.kind && { trip: { ...S.plan.trip, by: tripDefaults(x.kind).by, max: tripDefaults(x.kind).max } }) }); } }, x.name)))));
   return [
@@ -141,14 +142,14 @@ function planTab(): Parts {
     S.busy && !r && h('p', { class: 'muted' }, 'Working out the route…'),
     r && routeCard(r),
     h('button', { type: 'button', class: 'act', 'aria-expanded': String(S.picking), onclick: () => { S.picking = !S.picking; render(); } }, h('span', null, h('small', null, 'Activity'), h('b', null, p.name)), icon('down')), pickList,
-    p.levels && h('div', null, h('h3', null, 'Hardest terrain allowed'), segmented('Hardest terrain allowed', p.levels.map((l, i) => [i + 1, l] as [number, string]), S.plan.opts.difficulty, (v) => set({ opts: { ...S.plan.opts, difficulty: v as 1 } }))),
-    (S.drawing || n > 0) && segmented('Next segment', [['net', 'Follow trails'], ['line', 'Straight line']], S.straight ? 'line' : 'net', (v) => { S.straight = v === 'line'; render(); }),
-    !n && !S.drawing && h('p', { class: 'muted' }, 'Tap Plan a route, then tap the map. Anywhere in BC and Alberta works while you are online. Save an area or a whole region in the Offline tab to plan routes with no signal.'),
+    p.levels && h('div', null, h('h3', null, wet ? 'Hazards and carries' : 'Hardest terrain allowed'), segmented(wet ? 'Hazards and carries' : 'Hardest terrain allowed', p.levels.map((l, i) => [i + 1, l] as [number, string]), S.plan.opts.difficulty, (v) => set({ opts: { ...S.plan.opts, difficulty: v as 1 } })), wet && h('p', { class: 'muted' }, ['Goes around every mapped hazard on a mapped trail, and stays within 300 m of shore.', 'Also lets you find your own way around a hazard with no trail, and crosses up to 600 m from shore.', 'Also paddles down rapids, whatever their grade, and crosses up to 1.3 km from shore. Never runs falls, dams or weirs.'][S.plan.opts.difficulty - 1])),
+    (S.drawing || n > 0) && segmented('Next segment', [['net', wet ? 'Follow the water' : 'Follow trails'], ['line', 'Straight line']], S.straight ? 'line' : 'net', (v) => { S.straight = v === 'line'; render(); }),
+    !n && !S.drawing && h('p', { class: 'muted' }, wet ? 'Tap Plan a route, then tap a lake or river. Paddling routes cover lakes and rivers in BC and Alberta, and work with no signal. They do not cover the ocean.' : 'Tap Plan a route, then tap the map. Anywhere in BC and Alberta works while you are online. Save an area or a whole region in the Offline tab to plan routes with no signal.'),
     n > 1 && h('div', null, toggle('Loop back to start', 'Prefers a different way home', S.plan.loop, (v) => set({ loop: v })),
-      (p.kind === 'motor' || p.kind === 'bike' || p.kind === 'foot') && toggle('Avoid highways', null, S.plan.opts.avoidHighways, (v) => set({ opts: { ...S.plan.opts, avoidHighways: v } })), toggle('Avoid ferries', null, S.plan.opts.avoidFerries, (v) => set({ opts: { ...S.plan.opts, avoidFerries: v } }))),
+      (p.kind === 'motor' || p.kind === 'bike' || p.kind === 'foot') && toggle('Avoid highways', null, S.plan.opts.avoidHighways, (v) => set({ opts: { ...S.plan.opts, avoidHighways: v } })), !wet && toggle('Avoid ferries', null, S.plan.opts.avoidFerries, (v) => set({ opts: { ...S.plan.opts, avoidFerries: v } }))),
     r && tripSection(r),
     r && h('details', { class: 'card' }, h('summary', null, `Directions (${r.cues.length})`), h('ol', { class: 'cues' }, r.cues.slice(0, 200).map((c) => h('li', null, h('button', { type: 'button', onclick: () => { setSize('peek'); fly(c.at, 15); } }, h('span', null, c.text), h('small', null, km(c.dist))))))),
-    r && h('p', { class: 'muted' }, 'Based on OpenStreetMap. Mapped access and difficulty can be wrong or out of date, so follow signs and closures.'),
+    r && h('p', { class: 'muted' }, wet ? "For planning only. The app can't see logjams, unmapped rapids, today's water level or wind. Rivers are assumed to flow the way they are drawn. Carry times are for one trip across." : 'Based on OpenStreetMap. Mapped access and difficulty can be wrong or out of date, so follow signs and closures.'),
     updateCard(!!gps.rec || !!S.dl), !n && !S.drawing && installHint(() => { openTab('offline'); render(); }),
   ];
 }
@@ -506,11 +507,17 @@ const hover = (c: number[][]) => (i: number | null) => setData(map, 'hover', i =
 
 /** The numbers that matter, kept on top so they show even when the panel is small. */
 const routeSummary = (r: RouteResult) => h('div', { class: 'sum', 'aria-busy': String(S.busy) }, stat(km(r.distance), 'distance'), stat(dur(r.time), 'moving'), stat(mtr(r.gain), 'climb'), btn('Start', () => startFollow(r.coords, r.time, r.cues, `${profileById(S.plan.profile).name} route`), { class: 'pri', icon: 'locate' }));
+const CARRY = { yes: 'Mapped portage', maybe: 'Trail, not confirmed', rough: 'No trail mapped' };
+function carryList(r: RouteResult): HTMLElement {
+  const l = r.carries!, total = l.reduce((a, x) => a + x.distance, 0); if (!l.length) return h('p', { class: 'muted' }, 'No carries on this route.');
+  return h('details', { class: 'carries' }, h('summary', null, `${l.length} ${l.length === 1 ? 'carry' : 'carries'}, ${km(total)} in all`), h('ol', { class: 'cues' }, l.map((x) => h('li', null, h('button', { type: 'button', onclick: () => { if (phone()) setSize('peek'); fly(x.at, 15); } }, h('span', null, x.name || (x.hazards.length ? `Past ${x.hazards.join(', ')}` : 'Portage'), h('small', null, CARRY[x.kind])), h('small', null, km(x.distance)))))));
+}
 function routeCard(r: RouteResult): HTMLElement {
   return h('div', { class: 'card', 'aria-busy': String(S.busy) },
     S.results.length > 1 && segmented('Route options', S.results.map((x, i) => [i, `${i ? `Option ${i + 1}` : 'Best'} · ${km(x.distance)}`] as [number, string]), S.sel, (v) => { S.sel = v; drawRoute(); render(); loadTripTides(); }),
     elevationChart(r.coords, runningDistance(r.coords), hover(r.coords), tripDays(r).slice(0, -1).map((d) => d.to)),
     h('div', { class: 'surf' }, h('div', { class: 'bar', 'aria-hidden': 'true' }, r.surfaces.map((s) => h('i', { 'data-s': s.name, style: `flex:${Math.max(.02, s.distance / (r.distance || 1))}` }))), h('ul', null, r.surfaces.map((s) => h('li', { 'data-s': s.name }, h('span', null, s.name), h('b', null, km(s.distance)))), h('li', { class: 'down' }, h('span', null, 'Descent'), h('b', null, mtr(r.loss))))),
+    r.carries && carryList(r),
     r.warnings.length > 0 && h('div', { class: 'warns' }, h('h3', null, `Check before you go (${r.warnings.length})`), r.warnings.slice(0, 12).map((w) => h('button', { type: 'button', onclick: () => { if (phone()) setSize('peek'); fly(w.at, 14); } }, icon('warn'), w.text))),
     h('div', { class: 'row' }, btn('Save', saveRoute, { icon: 'saved' }), btn('Share', () => share([asSaved(r, 'Route')], 'route'), { icon: 'export' })));
 }
@@ -817,6 +824,12 @@ async function drawSightings(box: BBox, live: boolean, signal: AbortSignal) {
   if (!local.has('sightings')) local.set('sightings', await savedOverlay('sightings')); if (signal.aborted) return; draw(); if (!live) return;
   for (const k of S.sorts) try { sightLive.set(k, await sightingsIn(k, box, signal)); if (signal.aborted) return; draw(); } catch { if (signal.aborted) return; }
 }
+/** Shows the last known readings at once, then new ones, even inside saved areas. Every reading seen is kept for when there is no signal. */
+async function drawRivers(box: BBox, live: boolean, current: () => boolean) {
+  const o = overlayById('rivers')!, draw = () => setData(map, 'rivers', withPins(local.get('rivers') ?? []));
+  if (!local.has('rivers')) { const l = newest([...(await savedOverlay('rivers')), ...(await kvGet<GeoJSON.Feature[]>('rivers', []))]); if (!local.has('rivers')) local.set('rivers', l); } draw(); if (!live) return;
+  try { const got = await fetchOverlay(o, box, AbortSignal.timeout(30000)), all = newest([...(local.get('rivers') ?? []), ...got.features]); local.set('rivers', all); await kvSet('rivers', all); if (current()) draw(); } catch { /* keep showing what we have, with its age */ }
+}
 async function refreshOverlays(reload = false) {
   sightStop.abort(); sightStop = new AbortController(); const stop = sightStop.signal;
   const id = ++overlaySeq; if (reload) local.clear();
@@ -827,6 +840,7 @@ async function refreshOverlays(reload = false) {
     if (o.tiles) { if (o.id === 'bc_land' && !drawnFiles.has('bc_wmu')) { drawnFiles.add('bc_wmu'); await loadBundled(overlayById('bc_wmu')!).then((f) => setData(map, 'bc_wmu', f.features), () => { drawnFiles.delete('bc_wmu'); }); } return; }
     if (o.file) { if (!drawnFiles.has(o.id)) { drawnFiles.add(o.id); await loadBundled(o).then((f) => setData(map, o.id, f.features), () => { drawnFiles.delete(o.id); toast(`${o.name} couldn't be loaded.`); }); } return; }
     if (o.id === 'sightings') return drawSightings(box, navigator.onLine && z >= o.minzoom && !S.regions.some((r) => r.layers.includes(o.id) && bboxContains(r.bbox, box)), stop);
+    if (o.id === 'rivers') return drawRivers(box, navigator.onLine && z >= o.minzoom, () => id === overlaySeq);
     if (!local.has(o.id)) { local.set(o.id, await savedOverlay(o.id)); setData(map, o.id, local.get(o.id)!); }
     if (!navigator.onLine || z < o.minzoom || S.regions.some((r) => r.layers.includes(o.id) && bboxContains(r.bbox, box))) return;
     try {
@@ -846,7 +860,14 @@ function reveal() {
   const el = popup?.getElement(); if (!el) return; const r = el.getBoundingClientRect(), wide = !phone(), top = (document.querySelector('.search')?.getBoundingClientRect().bottom ?? 0) + 8, bottom = innerHeight - covered() - 8, left = wide ? pad().left : 8, right = innerWidth - 62;
   const x = r.left < left ? r.left - left : Math.max(0, r.right - right), y = r.top < top ? r.top - top : Math.max(0, r.bottom - bottom); if (x || y) map.panBy([x, y], { duration: 250 });
 }
-const infoNodes = (i: Info) => [h('h3', null, i.title), ...i.rows.map((r) => h('p', { class: r.startsWith('CLOSED') ? 'err' : '' }, r)), i.note ? h('p', { class: 'note' }, i.note) : null, i.link && /^https?:\/\//.test(i.link) ? h('a', { href: i.link, target: '_blank', rel: 'noopener' }, 'More details') : null];
+const infoNodes = (i: Info) => [h('h3', null, i.title), ...i.rows.map((r) => h('p', { class: /^(CLOSED|OLD) /.test(r) ? 'err' : '' }, r)), i.note ? h('p', { class: 'note' }, i.note) : null, i.link && /^https?:\/\//.test(i.link) ? h('a', { href: i.link, target: '_blank', rel: 'noopener' }, 'More details') : null];
+/** Draws the last two days under a gauge's readings. */
+async function riverPast(n: string, box: HTMLElement) {
+  const mine = popup; box.replaceChildren(h('p', { class: 'muted', role: 'status' }, 'Loading the last 2 days…')); const got = await history(n, AbortSignal.timeout(20000)).catch(() => null); if (popup !== mine) return;
+  if (!got || got.past.length < 3) return void box.replaceChildren(h('p', { class: 'muted' }, 'The last 2 days could not be loaded.'));
+  const lo = got.past.reduce((a, p) => (p.v < a.v ? p : a)), hi = got.past.reduce((a, p) => (p.v > a.v ? p : a)), at = (t: number) => new Date(t).toLocaleString(undefined, { weekday: 'short', hour: 'numeric' }), text = `Lowest ${amount(lo.v, got.of)}, ${at(lo.t)}. Highest ${amount(hi.v, got.of)}, ${at(hi.t)}.`;
+  box.replaceChildren(h('b', null, got.of === 'flow' ? 'Flow, last 2 days' : 'Level, last 2 days'), riverChart(got.past, got.of === 'flow' ? hi.v * .1 : .2), h('div', { class: 'axis' }, h('span', null, at(got.past[0].t)), h('span', null, at(got.past[got.past.length - 1].t))), h('small', { class: 'muted' }, text)); reveal();
+}
 /** The usual details, then a bar for each grade and, where several areas share a spot, a link to each. */
 function climbNodes(p: any): (HTMLElement | null | false)[] {
   const i = readPin(p), chart = (name: string, s: typeof i.rope) => { if (!s || s.steps.length < 2) return null; const top = Math.max(...s.steps.map((g) => g.n)); return h('table', { class: 'grades' }, h('caption', null, name), s.steps.map((g) => h('tr', null, h('th', { scope: 'row' }, g.label), h('td', null, h('i', { style: `width:${Math.max(3, Math.round((g.n / top) * 100))}%` })), h('td', null, g.n)))); };
@@ -861,7 +882,7 @@ const crownInfo = async (at: LngLat) => overlayById('bc_land')!.info((await zone
 map.on('click', async (e) => {
   const at: LngLat = [e.lngLat.lng, e.lngLat.lat]; if (S.drawing) return addPoint(at);
   if (S.tool?.kind === 'measure') return setTool({ kind: 'measure', pts: [...S.tool.pts, at] }); if (S.tool?.kind === 'wind') return void openWind(at);
-  const crowd = map.queryRenderedFeatures(e.point, { layers: ['poi-group', 'bc_rec-group', 'sightings-group', 'climbing-group'] })[0]; if (crowd) { const z = await (map.getSource(crowd.source) as ml.GeoJSONSource).getClusterExpansionZoom(crowd.properties.cluster_id).catch(() => map.getZoom() + 2); return void map.easeTo({ center: (crowd.geometry as GeoJSON.Point).coordinates as LngLat, zoom: Math.min(z + .3, 15), offset: [0, -covered() / 2] }); }
+  const crowd = map.queryRenderedFeatures(e.point, { layers: ['poi-group', 'bc_rec-group', 'sightings-group', 'climbing-group', 'rivers-group', 'paddle-group'] })[0]; if (crowd) { const z = await (map.getSource(crowd.source) as ml.GeoJSONSource).getClusterExpansionZoom(crowd.properties.cluster_id).catch(() => map.getZoom() + 2); return void map.easeTo({ center: (crowd.geometry as GeoJSON.Point).coordinates as LngLat, zoom: Math.min(z + .3, 15), offset: [0, -covered() / 2] }); }
   if (S.tab === 'rules' && S.open) return void checkRules(at);
   const near = (l: string[]) => map.queryRenderedFeatures([[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]], { layers: l });
   const alt = near(['alt'])[0]; if (alt) { S.sel = alt.properties.i; drawRoute(); render(); return void loadTripTides(); }
@@ -877,6 +898,11 @@ map.on('click', async (e) => {
   if (f.source === 'sightings') { // people stop at the same places, so pins pile up
     const others = [...new Set(near(['sightings']).filter((x) => x.properties.id !== f.properties.id).map((x) => x.properties.name))].filter((n) => n !== f.properties.name);
     return pop(spot, ...infoNodes(overlayById('sightings')!.info(f.properties)), others.length ? h('p', { class: 'muted' }, `Also seen here: ${others.slice(0, 6).join(', ')}`) : null, goTo(spot));
+  }
+  if (f.source === 'rivers') { const past = h('div', { class: 'past' }); pop(spot, ...infoNodes(overlayById('rivers')!.info(f.properties)), past, goTo(spot, f.properties.name)); if (navigator.onLine) riverPast(f.properties._k, past); return; }
+  if (f.source === 'paddle') { // a dam, its weir and the launch beside it often share a spot
+    const title = (p: any) => overlayById('paddle')!.info(p).title, mine = title(f.properties), others = [...new Set(near(['paddle']).map((x) => title(x.properties)))].filter((n) => n !== mine);
+    return pop(spot, ...infoNodes(overlayById('paddle')!.info(f.properties)), others.length ? h('p', { class: 'muted' }, `Close by: ${others.slice(0, 5).join(', ')}`) : null, goTo(spot, mine));
   }
   if (f.source === 'climbing') return pop(spot, ...climbNodes(f.properties), goTo(spot, f.properties.name));
   if (f.geometry.type === 'Point') return pop(spot, ...infoNodes(overlayById(f.source)!.info(f.properties)), goTo(spot));
