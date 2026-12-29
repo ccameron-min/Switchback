@@ -15,6 +15,7 @@ npm run land -- CACHE_FOLDER   # refresh BC land ownership (1.5 million parcels)
 npm run places      # refresh camps, outhouses, water and cabins from OpenStreetMap (slow), then rebuild
 npm run paddle      # refresh rapids, waterfalls, dams and boat launches from OpenStreetMap, then rebuild
 npm run water -- FOLDER   # rebuild the paddling network, after scripts/network.py, from the same Geofabrik files (needs numpy, scipy, shapely and osmium)
+npm run official    # refresh official trails that OpenStreetMap lacks, after scripts/network.py (needs Python with numpy and shapely), then rebuild
 npm run closures -- FOLDER   # rebuild BC no-hunting and no-shooting areas from a folder of the province's PDF maps (needs Python with numpy, shapely, pyproj and pymupdf)
 npm run zones       # refresh the built-in zone boundaries from the official servers, then rebuild
 ```
@@ -97,6 +98,7 @@ To make one, bump the version in `package.json` and `android/app/build.gradle`, 
 | `src/rules.ts` | The Rules tab: which zones and official rulebooks apply at a spot, closures along a route, rulebooks kept offline |
 | `src/seasons.ts`, `src/salt.ts` | Seasons and limits: what is open on a day in a unit, reading the federal saltwater pages |
 | `scripts/seasons-ab.py`, `scripts/seasons-bc.py`, `scripts/salt.mjs`, `scripts/fresh.mjs`, `scripts/fish-ab.py` | Build the season and limit files that ship with the app |
+| `src/official.ts`, `scripts/official.py` | Official trails that OpenStreetMap lacks. The script compares the BC, Alberta and Parks Canada lists with `public/net` and keeps the stretches with nothing mapped within 60 m. The app draws them, and joins them to the trail network when a route needs it. Uses come only from a trail's name |
 | `scripts/snapshot.mjs` | Copies zone boundaries into `public/data` so they ship with the app |
 | `src/routing/profiles.ts` | Rules for each activity: what is allowed, how fast, what is preferred |
 | `src/routing/router.ts` | A* routing, snapping, alternatives, loops, warnings, directions |
@@ -155,6 +157,7 @@ Map lookups go to saved areas first, then recently viewed tiles, then the networ
 | AWS Terrain Tiles | Elevation, contours, hill shading, slope | Attribution |
 | NRCan Toporama | Government topo | Open Government Licence - Canada |
 | DataBC | Forest roads, recreation sites, road notices, wildfires, evacuations | Open Government Licence - BC |
+| Recreation Sites and Trails BC, Alberta provincial trails, Parks Canada trails (built in) | About 12,400 km of trails that OpenStreetMap lacks | Open Government Licences - BC, Alberta and Canada. BC marks this dataset as replaced by one that is not openly licensed, so check that it is still kept up before refreshing |
 | Alberta GeoSpatial | Cutlines and trails | Open Government Licence - Alberta |
 | ParcelMap BC (about 37 MB served with the app, saved per area) | BC parcels by owner type | Open Government Licence - BC. Not a legal survey |
 | Government of Alberta (built in) | Green and White Areas, which show where most land is public or private | Open Government Licence - Alberta. The province's parcel ownership data is for government use only, so the app must not use it |
@@ -194,6 +197,7 @@ The form is in `src/feedback.ts`, opened from the Offline and Rules tabs. The ap
 - Routing uses OpenStreetMap only. BC forest road and Alberta cutline layers are drawn on the map but not routed on.
 - BC publishes parcels, not Crown land itself. Land in BC with no non-Crown parcel is shown as likely Crown land.
 - Alberta has no parcel ownership in the app, only the Green and White Areas. Routes get one general warning for the White Area.
+- Official trails have not been confirmed on the ground. Some are only reserved on paper, and winter trails are recognized by name alone, so one with a plain name can turn up in a summer route. Trails in BC provincial parks are not in the lists.
 - BC grazing leases are mapped. Grazing licences on open range and other Crown tenures are not.
 - BC publishes no data file of no-hunting and no-shooting areas. `scripts/closures.py` builds one from the province's georeferenced PDF maps, the highways named in the hunting synopsis, and ecological reserves. Closures that BC only sketches (listed in `scripts/closures.json`) are pins, not outlines. Check both against each new synopsis.
 - City and regional district firearm bylaws, and closures for a single species, are not included. Alberta publishes no equivalent layer that we found.

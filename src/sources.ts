@@ -3,6 +3,7 @@ import { BC, clean, day, OGLBC, rows, type Overlay } from './overlay';
 import { LAND } from './land';
 import { NO_SHOOT } from './closures';
 import { CLIMBING } from './climbing';
+import { OFFICIAL } from './official';
 import { PADDLE } from './paddle';
 import { RIVERS } from './rivers';
 import { SIGHTINGS } from './sightings';
@@ -12,6 +13,7 @@ export type { Info, Overlay } from './overlay';
 
 export const OVERLAYS: Overlay[] = [
   ...LAND, ...(__TRIAL__ ? [] : NO_SHOOT),
+  OFFICIAL,
   { id: 'bc_fsr', group: 'Roads, places and land', name: 'Forest service & permit roads', about: 'Resource roads with permit status. Dashed means retired.', area: 'BC', geom: 'line', color: '#a4511b', minzoom: 11,
     url: BC('British_Columbia_Forest_Tenure_Road_Section_Lines_-_View', 3), fields: ['MAP_LABEL', 'ROAD_SECTION_NAME', 'FILE_TYPE_DESCRIPTION', 'LIFE_CYCLE_STATUS_CODE', 'CLIENT_NAME', 'RETIREMENT_DATE'], simplify: .00003, credit: OGLBC,
     info: (p) => ({ title: p.ROAD_SECTION_NAME || p.MAP_LABEL || 'Resource road', rows: rows(p.FILE_TYPE_DESCRIPTION, p.LIFE_CYCLE_STATUS_CODE === 'RETIRED' ? `Retired ${day(p.RETIREMENT_DATE)}. May be deactivated or impassable.` : 'Active tenure', p.CLIENT_NAME && `Held by ${p.CLIENT_NAME}`, p.MAP_LABEL) }) },

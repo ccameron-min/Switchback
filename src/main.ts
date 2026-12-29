@@ -63,6 +63,7 @@ const S = {
 };
 if (!(await kvGet('landShown', false))) { S.layers.overlays = [...new Set(['bc_land', 'ab_area', ...S.layers.overlays])]; await kvSet('layers', S.layers); await kvSet('landShown', true); }
 if (!(await kvGet('closuresShown', false))) { S.layers.overlays = [...new Set([...S.layers.overlays, 'bc_grazing', 'bc_noshoot', 'bc_noshoot_pins'])]; await kvSet('layers', S.layers); await kvSet('closuresShown', true); } // on once for people who had the app before
+if (!(await kvGet('officialShown', false))) { if (!modeOf(S.layers)) S.layers.overlays = [...new Set(['official', ...S.layers.overlays])]; await kvSet('layers', S.layers); await kvSet('officialShown', true); } // likewise, unless a mode that leaves it out is on
 if (!(await kvGet('abLandGone', false))) { // the old Alberta ownership map is gone, so swap the layer and clear its saved tiles
   const was = (l: string[]) => [...new Set(l.map((x) => (x === 'ab_land' ? 'ab_area' : x)))], d = await db(), range = IDBKeyRange.bound('landab/', 'landab0');
   if (S.layers.overlays.includes('ab_land')) { S.layers.overlays = was(S.layers.overlays); await kvSet('layers', S.layers); }
@@ -149,7 +150,7 @@ function planTab(): Parts {
       (p.kind === 'motor' || p.kind === 'bike' || p.kind === 'foot') && toggle('Avoid highways', null, S.plan.opts.avoidHighways, (v) => set({ opts: { ...S.plan.opts, avoidHighways: v } })), !wet && toggle('Avoid ferries', null, S.plan.opts.avoidFerries, (v) => set({ opts: { ...S.plan.opts, avoidFerries: v } }))),
     r && tripSection(r),
     r && h('details', { class: 'card' }, h('summary', null, `Directions (${r.cues.length})`), h('ol', { class: 'cues' }, r.cues.slice(0, 200).map((c) => h('li', null, h('button', { type: 'button', onclick: () => { setSize('peek'); fly(c.at, 15); } }, h('span', null, c.text), h('small', null, km(c.dist))))))),
-    r && h('p', { class: 'muted' }, wet ? "For planning only. The app can't see logjams, unmapped rapids, today's water level or wind. Rivers are assumed to flow the way they are drawn. Carry times are for one trip across." : 'Based on OpenStreetMap. Mapped access and difficulty can be wrong or out of date, so follow signs and closures.'),
+    r && h('p', { class: 'muted' }, wet ? "For planning only. The app can't see logjams, unmapped rapids, today's water level or wind. Rivers are assumed to flow the way they are drawn. Carry times are for one trip across." : 'Based on OpenStreetMap, with official trails where it has none. Mapped access and difficulty can be wrong or out of date, so follow signs and closures.'),
     updateCard(!!gps.rec || !!S.dl), !n && !S.drawing && installHint(() => { openTab('offline'); render(); }),
   ];
 }

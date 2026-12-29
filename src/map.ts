@@ -6,6 +6,7 @@ import { db } from './db';
 import { lat2y } from './geo';
 import { LAND_BOUNDS, LAND_Z0, LAND_Z1, OWNERS } from './land';
 import { OVERLAYS, POI_KINDS, REC_ICONS } from './sources';
+import { WINTER } from './official';
 import { PADDLE_KINDS } from './paddle';
 import { SORTS } from './sightings';
 import { WP_TYPES } from './waypoints';
@@ -120,9 +121,10 @@ function style(): ml.StyleSpecification {
     ...OVERLAYS.filter((o) => o.geom === 'fill' && !o.tiles).flatMap((o) => [
       { id: o.id, type: 'fill', source: o.id, layout: { visibility: 'none' }, paint: { 'fill-color': o.paint ?? tint(o), 'fill-opacity': o.id === 'protected' ? .1 : ['case', ['==', ['get', '_c'], 1], .2, o.file ? .06 : .22] } },
       { id: `${o.id}-edge`, type: 'line', source: o.id, layout: { visibility: 'none' }, paint: { 'line-color': o.paint ?? tint(o), 'line-width': zw(5, .7, 12, 2) } }]),
-    ...OVERLAYS.filter((o) => o.geom === 'line').map((o) => ({ id: o.id, type: 'line', source: o.id, layout: { visibility: 'none' },
+    ...OVERLAYS.filter((o) => o.id === 'official').map((o) => ({ id: o.id, type: 'line', source: o.id, minzoom: o.minzoom, layout: { visibility: 'none' }, paint: { 'line-color': o.paint, 'line-width': zw(8, .8, 11, 1.300, 16, 3), 'line-dasharray': [2, 1] } })),
+    ...OVERLAYS.filter((o) => o.geom === 'line' && o.id !== 'official').map((o) => ({ id: o.id, type: 'line', source: o.id, layout: { visibility: 'none' },
       paint: { 'line-color': o.color, 'line-opacity': ['case', ['==', ['get', 'LIFE_CYCLE_STATUS_CODE'], 'RETIRED'], .55, .9], 'line-width': zw(10, 1, 15, 3), 'line-dasharray': ['case', ['==', ['get', 'LIFE_CYCLE_STATUS_CODE'], 'RETIRED'], ['literal', [2, 2]], ['literal', [1, 0]]] } })),
-    ...OVERLAYS.filter((o) => o.label).map((o) => ({ id: `${o.id}-name`, type: 'symbol', source: o.id, minzoom: ['bc_wmu', 'ab_wmu', 'ab_fmz', 'ab_pluz'].includes(o.id) ? 5 : 8, layout: { visibility: 'none', 'text-field': o.label, 'text-font': B, 'text-size': 12, 'text-max-width': 9, 'text-padding': 12 }, paint: { 'text-color': o.paint ?? tint(o), ...halo } })),
+    ...OVERLAYS.filter((o) => o.label).map((o) => ({ id: `${o.id}-name`, type: 'symbol', source: o.id, minzoom: ['bc_wmu', 'ab_wmu', 'ab_fmz', 'ab_pluz'].includes(o.id) ? 5 : 8, layout: { visibility: 'none', ...(o.geom === 'line' && { 'symbol-placement': 'line' }), 'text-field': o.label, 'text-font': B, 'text-size': o.geom === 'line' ? 11 : 12, 'text-max-width': 9, 'text-padding': o.geom === 'line' ? 2 : 12 }, paint: { 'text-color': o.paint ?? tint(o), ...halo } })),
     { id: 'region-edge', type: 'line', source: 'regions', paint: { 'line-color': '#0f6b57', 'line-width': 2, 'line-opacity': .7, 'line-dasharray': [2, 2] } },
     { id: 'saved-line', type: 'line', source: 'saved', filter: ['==', ['geometry-type'], 'LineString'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['match', ['get', 'kind'], 'track', '#2563c9', '#7c3aa8'], 'line-width': 3.500, 'line-opacity': .85 } },
     { id: 'alt', type: 'line', source: 'route', filter: ['!', ['get', 'sel']], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#8f8791', 'line-width': 5, 'line-opacity': .8 } },
@@ -175,12 +177,12 @@ const LOOKS: Record<Exclude<Theme, 'day'>, Paints> = {
   night: {
     bg: { 'background-color': '#17201c' }, wood: { 'fill-color': '#1d3026' }, grass: { 'fill-color': '#1f2c24' }, rock: { 'fill-color': '#2a2f30' }, ice: { 'fill-color': '#2c3f49' }, urban: { 'fill-color': '#2a302e' }, water: { 'fill-color': '#16384a' }, river: { 'line-color': '#2f6f8f' }, building: { 'fill-color': '#3b4540' },
     topo: { 'raster-brightness-max': .5 }, sat: { 'raster-brightness-max': .85 }, hillshade: { 'hillshade-exaggeration': .4, 'hillshade-shadow-color': '#000000', 'hillshade-highlight-color': '#60776b', 'hillshade-accent-color': '#0a100d' }, contour: { 'line-color': '#c0905f', 'line-opacity': .4 },
-    park: { 'line-color': '#6fae6a' }, rail: { 'line-color': '#7c8782' }, ferry: { 'line-color': '#5fa6cf' }, path: { 'line-color': '#8fe0c0' }, track: { 'line-color': '#e0a06a' }, 'road-case': { 'line-color': ['case', ['==', ['get', 'surface'], 'unpaved'], '#d08a50', '#0c1310'] }, 'road-dirt': { 'line-color': '#6b4a2e' },
+    park: { 'line-color': '#6fae6a' }, rail: { 'line-color': '#7c8782' }, ferry: { 'line-color': '#5fa6cf' }, path: { 'line-color': '#8fe0c0' }, official: { 'line-color': ['match', ['get', 'u'], WINTER, '#8cc4f5', '#b5e04a'] }, track: { 'line-color': '#e0a06a' }, 'road-case': { 'line-color': ['case', ['==', ['get', 'surface'], 'unpaved'], '#d08a50', '#0c1310'] }, 'road-dirt': { 'line-color': '#6b4a2e' },
     road: { 'line-color': ['match', ['get', 'class'], ['motorway', 'trunk'], '#c98238', 'primary', '#b8974a', ['secondary', 'tertiary'], '#a39c74', '#8a958f'] }, lift: { 'line-color': '#b9c4be' }, border: { 'line-color': '#b79bc4' }, 'saved-line': { 'line-color': ['match', ['get', 'kind'], 'track', '#6ea6ff', '#c792f0'] }, rec: { 'line-color': '#6ea6ff' }, 'region-edge': { 'line-color': '#6fcbb0' },
   },
   sun: {
     bg: { 'background-color': '#ffffff' }, wood: { 'fill-color': '#d9ecca', 'fill-opacity': .8 }, urban: { 'fill-color': '#ece8e0' }, water: { 'fill-color': '#7cc0e4' }, river: { 'line-color': '#1f7fb0' }, hillshade: { 'hillshade-exaggeration': .25 }, contour: { 'line-color': '#7a4210', 'line-opacity': .7 },
-    path: { 'line-color': '#003d2a', ...width('path', 1.500) }, track: { 'line-color': '#6b2c00', ...width('track', 1.400) }, 'road-case': { 'line-color': ['case', ['==', ['get', 'surface'], 'unpaved'], '#6b2c00', '#3a413d'] },
+    path: { 'line-color': '#003d2a', ...width('path', 1.500) }, official: { 'line-color': ['match', ['get', 'u'], WINTER, '#0b4a8a', '#335400'], ...width('path', 1.500) }, track: { 'line-color': '#6b2c00', ...width('track', 1.400) }, 'road-case': { 'line-color': ['case', ['==', ['get', 'surface'], 'unpaved'], '#6b2c00', '#3a413d'] },
   },
 };
 const plain = new Map<string, any>();
@@ -196,7 +198,7 @@ export function applyTheme(m: ml.Map, t: Theme) {
 
 const LAND = ['wood', 'grass', 'rock', 'ice', 'urban', 'water', 'building'];
 export interface Layers { base: 'map' | 'topo' | 'sat'; hillshade: boolean; contours: boolean; slope: boolean; terrain: boolean; poi: boolean; overlays: string[] }
-export const DEFAULT_LAYERS: Layers = { base: 'map', hillshade: true, contours: true, slope: false, terrain: false, poi: true, overlays: ['bc_land', 'ab_area', 'bc_grazing', 'bc_noshoot', 'bc_noshoot_pins', 'bc_fsr', 'bc_rec', 'bc_fsr_safety', 'bc_fires', 'bc_evac'] };
+export const DEFAULT_LAYERS: Layers = { base: 'map', hillshade: true, contours: true, slope: false, terrain: false, poi: true, overlays: ['official', 'bc_land', 'ab_area', 'bc_grazing', 'bc_noshoot', 'bc_noshoot_pins', 'bc_fsr', 'bc_rec', 'bc_fsr_safety', 'bc_fires', 'bc_evac'] };
 const rank = (o: { geom: string; tiles?: string }) => (o.geom === 'line' ? 0 : o.tiles ? 2 : 1);
 /** Lines that open trail details. */
 export const TRAILS = ['path', 'track', 'road-dirt', 'road'];

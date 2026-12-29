@@ -1,5 +1,6 @@
 import { appUrl } from './base';
 import { lat2y, lon2x, type BBox, type LngLat } from './geo';
+import { readOfficial, type OfficialTrail } from './official';
 
 /** The road and trail network for BC and Alberta that is hosted with the app, cut into squares. Built by scripts/network.py. */
 export const NET_Z = 9, MAIN: [number, number, number] = [0, 0, 0]; // main.bin, the bigger roads of both provinces, is kept as square 0/0/0
@@ -16,6 +17,10 @@ export const WATER_Z = 7;
 let water: Promise<NetIndex> | undefined;
 export function waterIndex(): Promise<NetIndex> { water ??= fetch(appUrl('water/index.json')).then((r) => { if (!r.ok) throw new Error(`Water index: ${r.status}`); return r.json(); }); water.catch(() => { water = undefined; }); return water; }
 export const waterFile = (x: number, y: number) => fetch(appUrl(`water/${x}-${y}.pack`)).then((r) => { if (!r.ok) throw new Error(`Water data: ${r.status}`); return r.arrayBuffer(); });
+
+/** Official trails that OpenStreetMap lacks. They ship inside the app too. */
+let official: Promise<OfficialTrail[]> | undefined;
+export function officialTrails(): Promise<OfficialTrail[]> { official ??= fetch(appUrl('data/official.json')).then(async (r) => { if (!r.ok) throw new Error(`Official trails: ${r.status}`); return readOfficial(await r.json()); }); official.catch(() => { official = undefined; }); return official; }
 
 export interface Square { x: number; y: number }
 export function squaresIn(i: NetIndex, [w, s, e, n]: BBox): Square[] {

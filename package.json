@@ -1,7 +1,7 @@
 {
   "name": "backcountry-maps",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
@@ -18,7 +18,8 @@
     "closures": "python scripts/closures.py",
     "land": "node scripts/land.mjs",
     "network": "python scripts/network.py",
-    "water": "python scripts/water.py"
+    "water": "python scripts/water.py",
+    "official": "python scripts/official.py"
   },
   "dependencies": {
     "@mapbox/vector-tile": "^3.0.0",

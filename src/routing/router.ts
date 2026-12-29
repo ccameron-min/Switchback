@@ -1,4 +1,5 @@
 import { bearing, dist, gainLoss, haversine, project, type LngLat } from '../geo';
+import { AGENCY, seasonText, type Agency } from '../official';
 import { BLOCKS_MOTOR, FORD, GATE, LOCKED, type Network, type Tags } from './network';
 import { isUnpaved, paddleMode, sacLevel, trackGrade, travelTime, type Options, type Profile } from './profiles';
 
@@ -13,6 +14,8 @@ export interface RouteResult {
   /** where each route point falls in coords */ stops: number[]; /** seconds since the start, one per coord */ clock: number[]; /** paddling only */ carries?: Carry[];
 }
 export class RouteError extends Error {}
+/** A trail nobody has confirmed has to be this much better than a mapped one. */
+const UNSURE = 1.3;
 const MAX_SNAP = 3000, CELL = .004;
 
 interface Costs { speedF: Float32Array; speedB: Float32Array; pen: Float32Array; comp: Int32Array; opts: Options }
@@ -58,7 +61,7 @@ export class Router {
     const W = this.net.ways.length, speedF = new Float32Array(W), speedB = new Float32Array(W), pen = new Float32Array(W);
     this.net.ways.forEach(({ tags: t }, i) => {
       const r = p.ride(t, o); if (!r) return;
-      pen[i] = Math.max(1, r.pen); speedF[i] = r.speed; speedB[i] = r.back ?? r.speed;
+      pen[i] = Math.max(1, r.pen) * (t.official ? UNSURE : 1); speedF[i] = r.speed; speedB[i] = r.back ?? r.speed;
       if (p.kind !== 'motor' && p.kind !== 'bike') return;
       const ow = (p.kind === 'bike' && t['oneway:bicycle']) || t.oneway;
       if (ow === '-1') speedF[i] = 0;
@@ -202,6 +205,7 @@ export class Router {
     const { net } = this, coords: number[][] = [], surf = new Map<string, number>(), warnings: Warning[] = [], cues: Cue[] = [], stops = [0], clock: number[] = [];
     let distance = 0, time = 0, offNetwork = 0, lastName: string | null = null, lastBearing = NaN;
     const warned = new Set<string>(), water = p.kind === 'paddle', carries: Carry[] = [], against = new Map<string, { d: number; at: LngLat }>(), open = new Map<string, LngLat>(); let carry: (Carry & { cue: Cue; sure: number; unsure: number }) | null = null; let onRiver = false; // side channels often have no name
+    const official = { d: 0, names: new Set<string>(), who: new Set<string>(), reserve: false, at: null as LngLat | null };
     const land = () => { if (!carry) return; const { cue, sure, unsure, ...x } = carry; carry = null; if (x.kind !== 'rough' && unsure > sure / 2) x.kind = 'maybe'; x.to = coords.length - 1; cue.text = `${x.kind === 'rough' ? 'Get out and find a way around' : 'Take out and carry'} ${metres(x.distance)}${x.kind === 'rough' ? hazardText(x.hazards) : x.name ? ` on ${x.name}` : ''}`; if (x.distance >= 5) carries.push(x); };
     const warn = (kind: string, text: string, at: LngLat, key = kind + text) => { if (!warned.has(key)) { warned.add(key); warnings.push({ kind, text, at }); } };
     const add = (q: number[]) => { const l = coords[coords.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) { coords.push(q); clock.push(time); } };
@@ -244,6 +248,7 @@ export class Router {
           if (net.flags[node] & FORD) warn('ford', 'Water crossing (ford)', here, 'ford' + node);
           if (p.kind === 'motor' && net.flags[node] & GATE) warn('gate', 'Gate, may be locked', here, 'gate' + node);
         }
+        if (t.official) { official.d += len; official.at ??= here; official.who.add(AGENCY[t.official as Agency]); if (t.name) official.names.add(t.name); official.reserve ||= !!t.reserve; if (t.limits) warn('season', `${name}: restricted in ${seasonText(t.limits)}. Check with Parks Canada first.`, here); }
         if (/^(permit|customers|destination)$/.test(t.access ?? '')) warn('access', `${name}: access is "${t.access}"`, here);
         if ((t.ford ?? 'no') !== 'no') warn('ford', 'Water crossing (ford)', here, 'fordway' + w.id);
         if (t.tidal === 'yes' || t.flood_prone === 'tidal') warn('tide', `${name}: covered at high tide`, here);
@@ -262,6 +267,7 @@ export class Router {
       if (to!.d > 25 && (i === legs.length - 1 || pts[i + 2].straight)) straight(to!.pt, pts[i + 1].at);
       stops.push(Math.max(0, coords.length - 1));
     });
+    if (official.d >= 50) { const l = [...official.names]; warnings.unshift({ kind: 'official', at: official.at!, text: `${metres(official.d)} on official trails not confirmed on the ground${l.length ? `: ${l.slice(0, 3).join(', ')}${l.length > 3 ? ` and ${l.length - 3} more` : ''}` : ''}. Listed by ${[...official.who].join(' and ')}.${official.reserve ? ' Some of it is only land reserved for a trail.' : ''}` }); }
     cues.push({ text: 'Arrive', at: pts[pts.length - 1].at, dist: distance });
     const { gain, loss } = water ? carryClimb(coords, carries) : gainLoss(coords.map((q) => q[2] ?? NaN));
     if (water) {
@@ -287,13 +293,13 @@ const turnWord = (t: number) => { const a = Math.abs(t); return a < 25 ? 'Contin
 export function typeLabel(t: Tags) {
   const h = t.highway ?? '';
   if (t.route === 'ferry') return 'ferry';
-  if (!h) return t['piste:type'] === 'nordic' ? 'ski trail' : 'ski tour';
+  if (!h) return t['piste:type'] === 'nordic' ? 'ski trail' : t.official ? (t['piste:type'] ? 'winter trail' : 'snowmobile trail') : 'ski tour';
   return h === 'track' ? 'track' : /^(path|bridleway)$/.test(h) ? 'trail' : /^(footway|pedestrian)$/.test(h) ? 'walkway' : h === 'steps' ? 'steps' : h === 'cycleway' ? 'bike path' : 'road';
 }
 const wayName = (t: Tags) => t.name ?? t.ref ?? `unnamed ${typeLabel(t)}`;
 function surfaceLabel(t: Tags) {
   if (t.route === 'ferry') return 'Ferry';
-  if (!t.highway) return 'Ski trail';
+  if (!t.highway) return t.official && t['piste:type'] !== 'nordic' ? 'Winter trail' : 'Ski trail';
   if (/^(path|footway|bridleway|steps|cycleway|pedestrian)$/.test(t.highway)) return /^(paved|asphalt|concrete|paving)/.test(t.surface ?? '') ? 'Paved path' : 'Trail';
   return t.highway === 'track' ? 'Track' : isUnpaved(t) ? 'Gravel road' : 'Paved road';
 }

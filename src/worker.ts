@@ -1,7 +1,8 @@
 import { db } from './db';
 import { setBase } from './base';
 import { bboxContains, dist, gainLoss, lat2y, lon2x, type BBox, type LngLat } from './geo';
-import { MAIN, NET_Z, netIndex, squaresFor, squaresIn, WATER_Z, waterFile, waterIndex } from './netfiles';
+import { addOfficial, trailsIn } from './official';
+import { MAIN, NET_Z, netIndex, officialTrails, squaresFor, squaresIn, WATER_Z, waterFile, waterIndex } from './netfiles';
 import { DEM_MIN } from './majors';
 import { packNames, unpack } from './routing/pack';
 import { buildNetwork, levelStructures, mergeNetworks, type Network, type OsmElement } from './routing/network';
@@ -61,7 +62,9 @@ async function getRouter(at: LngLat[]): Promise<Loaded> {
     for (const r of own) { const n = await d.get('networks', r.id); if (n?.ways.length) { nets.push(n); used.push(r); } }
     gap = bare.some((p) => !used.some((r) => bboxContains(r.bbox, [...p, ...p])));
   }
-  const next: Loaded = { key, router: nets.length ? new Router(mergeNetworks(nets)) : null, gap, graded: new Set() };
+  // a missing list only means fewer trails, so a route still goes ahead without it
+  const listed = have.size ? await officialTrails().then((l) => trailsIn(l, pick.squares.filter((q) => have.has(`${q.x}-${q.y}`)), NET_Z), () => { lost = true; return []; }) : [];
+  const next: Loaded = { key, router: nets.length ? new Router(addOfficial(mergeNetworks(nets), listed)) : null, gap, graded: new Set() };
   loaded = lost ? undefined : next; return next; // try again next time if something was missing
 }
 /** Rivers, lakes and portages around a route. They come with the app, so nothing has to be saved first. */
@@ -145,6 +148,7 @@ const api = {
       for (const n of l) if (n.name.toLowerCase().includes(k) && !hits.has(n.name)) hits.set(n.name, n);
     }
     for (const id of await d.getAllKeys('networks')) { const n = await d.get('networks', id); for (const w of n!.ways) { const name = w.tags.name; if (name?.toLowerCase().includes(k) && !hits.has(name)) { const i = w.nodes[w.nodes.length >> 1]; hits.set(name, { name, kind: typeLabel(w.tags), at: [n!.lon[i], n!.lat[i]] }); } } }
+    for (const { tags, line } of await officialTrails().catch(() => [])) if (tags.name?.toLowerCase().includes(k) && !hits.has(tags.name)) hits.set(tags.name, { name: tags.name, kind: `${typeLabel(tags)}, official record`, at: line[line.length >> 1].slice(0, 2) as LngLat });
     const rank = (s: string) => (s.toLowerCase() === k ? 0 : s.toLowerCase().startsWith(k) ? 1 : 2); return [...hits.values()].sort((a, b) => rank(a.name) - rank(b.name) || a.name.length - b.name.length).slice(0, 12);
   },
   /** The road or trail under a tap, from saved data first. Null when there is none, or nothing could be read. */
