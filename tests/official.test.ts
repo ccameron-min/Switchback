@@ -48,8 +48,15 @@ describe('official trails', () => {
     expect(seasonText('sf')).toBe('spring and fall'); const i = officialInfo({ s: 'pc', n: 'Allenby Pass', x: 'suf' }); expect(i.rows).toEqual(['Listed by Parks Canada', 'Restricted in spring, summer and fall. Check with Parks Canada first.']); expect(i.note).toMatch(/not confirmed on the ground/);
     expect(officialInfo({ s: 'bc', r: 1 })).toMatchObject({ title: 'Unnamed official trail', rows: ['Listed by Recreation Sites and Trails BC', 'Land reserved for a trail. There may be nothing built.'] }); expect(officialInfo({ s: 'ab', u: 'sled' }).note).toMatch(/disappear in summer/);
   });
+  it('from old maps give the year, and lose to a mapped trail sooner', () => {
+    const i = officialInfo({ s: 'nr', y: 1977 }); expect(i).toMatchObject({ title: 'Unnamed trail from an old map', rows: ['On the federal topographic map, with data from 1977'] }); expect(i.note).toMatch(/Not confirmed since.*gone/); expect(officialInfo({ s: 'hi', n: 'Yukon Telegraph Trail' }).rows).toEqual(['Listed by BC Heritage Branch', 'Historic trail']);
+    const net = () => buildNetwork([[way(1, [[0, 0], [500 * M, 550 * M], [1000 * M, 0]], { highway: 'path' })]]), go = (p: OfficialProps) => run(addOfficial(net(), made(p, [[0, 0], [1000 * M, 0]])), 'hike', [0, 0], [1000 * M, 0]);   // the mapped way is 1.49 times as long
+    expect(go({ s: 'bc' }).distance).toBeLessThan(1010); expect(go({ s: 'nr', y: 1977 }).warnings).toEqual([]);
+    expect(run(addOfficial(road(), made({ s: 'nr', y: 1977 }, [[1000 * M, 40 * M], [1000 * M, 1500 * M]])), 'hike', [0, 0], [1000 * M, 1500 * M]).warnings[0].text).toMatch(/Listed by Natural Resources Canada\. Some of it comes from map data as old as 1977 and may be gone\.$/);
+  });
   it('ship inside the app, all in range and readable', () => {
-    expect(OFFICIAL.file).toBe(true); expect(OVERLAYS).toContain(OFFICIAL); expect(DOWNLOADABLE).not.toContain(OFFICIAL); expect(new Set(file.features.map((f) => f.p.s))).toEqual(new Set(['bc', 'ab', 'pc'])); let km = 0;
+    expect(OFFICIAL.file).toBe(true); expect(OVERLAYS).toContain(OFFICIAL); expect(DOWNLOADABLE).not.toContain(OFFICIAL); expect(new Set(file.features.map((f) => f.p.s))).toEqual(new Set(['bc', 'ab', 'pc', 'hi', 'nr'])); let km = 0;
+    expect(file.features.every((f) => (f.p.s === 'nr') === (f.p.y! > 1940 && f.p.y! < 2020))).toBe(true);
     all.forEach((t, i) => {
       if (t.line.length < 2 || t.joins.some((j) => j < 0 || j >= t.line.length)) throw new Error(JSON.stringify(file.features[i].p));
       t.line.forEach(([x, y], k) => { if (x < -139.1 || x > -109.5 || y < 48.2 || y > 60.1) throw new Error(`${x},${y}`); if (k) { const d = dist(t.line[k - 1], t.line[k]); km += d / 1000; } });

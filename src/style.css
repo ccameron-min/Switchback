@@ -98,3 +98,6 @@ dialog.photos { width: min(900px, calc(100vw - 16px)); padding: 12px; } .gallery
 .river { display: block; width: 100%; height: 64px; margin: 4px 0; } .river polyline { fill: none; stroke: #2f8fd8; stroke-width: 2; vector-effect: non-scaling-stroke; } .river polygon { fill: #2f8fd8; opacity: .22; } .past { min-height: 24px; margin: 8px 0; }
 .carries .cues small { white-space: nowrap }
 .carries .cues span small { display: block }
+.ver { flex: none; position: relative; align-self: stretch; min-width: 44px; margin-right: -8px; padding: 0 8px; border: 0; background: none; color: var(--mute); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; } .ver.dot { color: var(--ink); font-weight: 650; } .ver.dot::after { content: ''; position: absolute; top: 10px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.news details { border-top: 1px solid var(--line); padding: 4px 0; } .news summary { min-height: 48px; display: grid; grid-template-columns: 48px 1fr 20px; align-items: center; gap: 8px; cursor: pointer; } .news summary small { display: block; } .news details[open] > summary svg { rotate: 180deg; } .news ul { margin: 0 0 8px; padding-left: 20px; display: grid; gap: 6px; font-size: 14px; } .news h2:focus { outline: none; }
+.search input { text-overflow: ellipsis; }

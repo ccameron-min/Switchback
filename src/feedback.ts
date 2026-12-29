@@ -1,3 +1,4 @@
+import { whatsNew } from './changelog';
 import { installed } from './install';
 import { db, kvGet, kvSet } from './db';
 import { PROJECT, VERSION } from './project';
@@ -51,5 +52,5 @@ export async function feedbackDialog(toast: (t: string) => void, kind?: Kind) {
 }
 export const aboutCard = (toast: (t: string) => void) => h('div', { class: 'card' }, h('h3', null, 'About and feedback'),
   h('p', { class: 'muted' }, `Switchback ${VERSION}. Free software under the GNU GPL, version 3 or later, with no warranty. Map and rule data have their own terms.`),
-  btn('Send feedback', () => feedbackDialog(toast), { icon: 'export' }),
+  btn("What's new", () => whatsNew()), btn('Send feedback', () => feedbackDialog(toast), { icon: 'export' }),
   h('p', null, PROJECT.source && [h('a', { href: PROJECT.source, target: '_blank', rel: 'noopener' }, 'Source code'), ' · '], h('a', { href: 'licences.txt', target: '_blank' }, 'Licences')));

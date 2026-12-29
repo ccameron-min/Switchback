@@ -98,7 +98,8 @@ To make one, bump the version in `package.json` and `android/app/build.gradle`, 
 | `src/rules.ts` | The Rules tab: which zones and official rulebooks apply at a spot, closures along a route, rulebooks kept offline |
 | `src/seasons.ts`, `src/salt.ts` | Seasons and limits: what is open on a day in a unit, reading the federal saltwater pages |
 | `scripts/seasons-ab.py`, `scripts/seasons-bc.py`, `scripts/salt.mjs`, `scripts/fresh.mjs`, `scripts/fish-ab.py` | Build the season and limit files that ship with the app |
-| `src/official.ts`, `scripts/official.py` | Official trails that OpenStreetMap lacks. The script compares the BC, Alberta and Parks Canada lists with `public/net` and keeps the stretches with nothing mapped within 60 m. The app draws them, and joins them to the trail network when a route needs it. Uses come only from a trail's name |
+| `src/changelog.ts` | What changed in each version, shown when the version number in the search bar is tapped. Add an entry for every release: a test fails without one |
+| `src/official.ts`, `scripts/official.py` | Official trails that OpenStreetMap lacks. The script compares the BC, Alberta and Parks Canada lists, plus old federal topographic maps and historic trails in BC provincial parks, with `public/net` and keeps the stretches with nothing mapped within 60 m. The app draws them, and joins them to the trail network when a route needs it. Uses come only from a trail's name |
 | `scripts/snapshot.mjs` | Copies zone boundaries into `public/data` so they ship with the app |
 | `src/routing/profiles.ts` | Rules for each activity: what is allowed, how fast, what is preferred |
 | `src/routing/router.ts` | A* routing, snapping, alternatives, loops, warnings, directions |
@@ -158,6 +159,7 @@ Map lookups go to saved areas first, then recently viewed tiles, then the networ
 | NRCan Toporama | Government topo | Open Government Licence - Canada |
 | DataBC | Forest roads, recreation sites, road notices, wildfires, evacuations | Open Government Licence - BC |
 | Recreation Sites and Trails BC, Alberta provincial trails, Parks Canada trails (built in) | About 12,400 km of trails that OpenStreetMap lacks | Open Government Licences - BC, Alberta and Canada. BC marks this dataset as replaced by one that is not openly licensed, so check that it is still kept up before refreshing |
+| CanVec topographic maps, Natural Resources Canada, and Historic Trails of British Columbia (built in) | About 1,400 km of trails in and around BC provincial parks that OpenStreetMap lacks | Open Government Licences - Canada and British Columbia |
 | Alberta GeoSpatial | Cutlines and trails | Open Government Licence - Alberta |
 | ParcelMap BC (about 37 MB served with the app, saved per area) | BC parcels by owner type | Open Government Licence - BC. Not a legal survey |
 | Government of Alberta (built in) | Green and White Areas, which show where most land is public or private | Open Government Licence - Alberta. The province's parcel ownership data is for government use only, so the app must not use it |
@@ -197,7 +199,7 @@ The form is in `src/feedback.ts`, opened from the Offline and Rules tabs. The ap
 - Routing uses OpenStreetMap only. BC forest road and Alberta cutline layers are drawn on the map but not routed on.
 - BC publishes parcels, not Crown land itself. Land in BC with no non-Crown parcel is shown as likely Crown land.
 - Alberta has no parcel ownership in the app, only the Green and White Areas. Routes get one general warning for the White Area.
-- Official trails have not been confirmed on the ground. Some are only reserved on paper, and winter trails are recognized by name alone, so one with a plain name can turn up in a summer route. Trails in BC provincial parks are not in the lists.
+- Official trails have not been confirmed on the ground. Some are only reserved on paper, and winter trails are recognized by name alone, so one with a plain name can turn up in a summer route. BC Parks has no open, province-wide trail map, so trails in BC provincial parks come mostly from federal topographic maps with data from the 1950s to 1990s. They have no names, about 4 in 10 km don't connect to a mapped road or trail, and some will be gone.
 - BC grazing leases are mapped. Grazing licences on open range and other Crown tenures are not.
 - BC publishes no data file of no-hunting and no-shooting areas. `scripts/closures.py` builds one from the province's georeferenced PDF maps, the highways named in the hunting synopsis, and ecological reserves. Closures that BC only sketches (listed in `scripts/closures.json`) are pins, not outlines. Check both against each new synopsis.
 - City and regional district firearm bylaws, and closures for a single species, are not included. Alberta publishes no equivalent layer that we found.

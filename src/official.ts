@@ -6,30 +6,30 @@ import type { Network, Tags, Way } from './routing/network.ts';
  * Trails that governments list and OpenStreetMap doesn't have. All of them ship with the app, see scripts/official.py.
  * Nobody has checked them on the ground for this app, so the map, the details and every route that uses one say so.
  */
-export type Agency = 'bc' | 'ab' | 'pc';
-/** Short names, since there are thousands: name, source, use when the name says it, reserved only, seasons with limits, positions that cross a mapped way. */
-export interface OfficialProps { n?: string; s: Agency; u?: string; r?: 1; x?: string; j?: number[] }
+export type Agency = 'bc' | 'ab' | 'pc' | 'hi' | 'nr';
+/** Short names, since there are thousands: name, source, use when the name says it, reserved only, seasons with limits, positions that cross a mapped way, year of the topographic map data. */
+export interface OfficialProps { n?: string; s: Agency; u?: string; r?: 1; x?: string; j?: number[]; y?: number }
 export interface OfficialFile { date: string; features: { p: OfficialProps; t: 'LineString'; c: string }[] }
 
-export const AGENCY: Record<Agency, string> = { bc: 'Recreation Sites and Trails BC', ab: 'Government of Alberta', pc: 'Parks Canada' };
+export const AGENCY: Record<Agency, string> = { bc: 'Recreation Sites and Trails BC', ab: 'Government of Alberta', pc: 'Parks Canada', hi: 'BC Heritage Branch', nr: 'Natural Resources Canada' };
 const USES: Record<string, string> = { moto: 'Named as a motorcycle trail', ohv: 'Named as an off-road vehicle trail', sled: 'Named as a snowmobile trail', snowshoe: 'Named as a snowshoe trail', ski: 'Named as a ski trail', winter: 'Named as a winter trail', horse: 'Named as a horse trail', bike: 'Named as a mountain bike trail' };
 export const WINTER = ['sled', 'snowshoe', 'ski', 'winter'];
 const SEASONS: Record<string, string> = { w: 'winter', s: 'spring', u: 'summer', f: 'fall' };
 export const seasonText = (x: string) => { const l = [...x].map((k) => SEASONS[k]).filter(Boolean); return l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}` : l[0] ?? ''; };
 
 export function officialInfo(p: Props) {
-  return { title: p.n || 'Unnamed official trail', rows: rows(`Listed by ${AGENCY[p.s as Agency]}`, USES[p.u], p.r && 'Land reserved for a trail. There may be nothing built.', p.x && `Restricted in ${seasonText(p.x)}. Check with Parks Canada first.`),
-    note: `Official record, not confirmed on the ground, and not on OpenStreetMap. It may be faint, overgrown or closed.${WINTER.includes(p.u) ? ' Many winter trails cross water or swamp and disappear in summer.' : ''}` };
+  return { title: p.n || (p.y ? 'Unnamed trail from an old map' : 'Unnamed official trail'), rows: rows(p.y ? `On the federal topographic map, with data from ${p.y}` : `Listed by ${AGENCY[p.s as Agency]}`, p.s === 'hi' && 'Historic trail', USES[p.u], p.r && 'Land reserved for a trail. There may be nothing built.', p.x && `Restricted in ${seasonText(p.x)}. Check with Parks Canada first.`),
+    note: `${p.y ? 'Not confirmed since, and not on OpenStreetMap. It may be overgrown, moved, closed or gone.' : 'Official record, not confirmed on the ground, and not on OpenStreetMap. It may be faint, overgrown or closed.'}${WINTER.includes(p.u) ? ' Many winter trails cross water or swamp and disappear in summer.' : ''}` };
 }
 export const OFFICIAL: Overlay = {
-  id: 'official', group: 'Roads, places and land', name: 'Official trails', about: 'Trails on government lists that the main map lacks. Not confirmed on the ground. Blue ones are named for winter use.', area: 'BC + AB', geom: 'line', color: '#4d7c0f', minzoom: 8, file: true,
+  id: 'official', group: 'Roads, places and land', name: 'Official trails', about: 'Trails on government lists that the main map lacks. Not confirmed on the ground. Blue ones are named for winter use. Faint ones, in BC parks, come from old topographic maps.', area: 'BC + AB', geom: 'line', color: '#4d7c0f', minzoom: 8, file: true,
   paint: ['match', ['get', 'u'], WINTER, '#3b82c4', '#4d7c0f'], label: ['step', ['zoom'], '', 12, ['coalesce', ['get', 'n'], '']], legend: [['#4d7c0f', 'Trail'], ['#3b82c4', 'Winter trail']],
   url: '', fields: [], credit: 'Official trails: Open Government Licence - British Columbia, Alberta and Canada', info: officialInfo,
 };
 
 /** Routing tags. A winter trail has no `highway`, so only winter activities use it. Motors need a trail named for them. */
 export function officialTags(p: OfficialProps): Tags {
-  const t: Tags = { official: p.s, ...(p.n && { name: p.n }), ...(p.r && { reserve: 'yes' }), ...(p.x && { limits: p.x }) };
+  const t: Tags = { official: p.s, ...(p.n && { name: p.n }), ...(p.r && { reserve: 'yes' }), ...(p.x && { limits: p.x }), ...(p.y && { mapped: String(p.y) }) };
   if (p.u === 'sled') return { ...t, snowmobile: 'designated' }; if (p.u === 'ski') return { ...t, 'piste:type': 'nordic' }; if (p.u === 'snowshoe' || p.u === 'winter') return { ...t, 'piste:type': 'skitour' };
   return { ...t, highway: 'path', ...(p.u === 'moto' && { motorcycle: 'designated' }), ...(p.u === 'ohv' && { ohv: 'designated' }), ...(p.u === 'horse' && { horse: 'designated' }), ...(p.u === 'bike' && { bicycle: 'designated' }) };
 }

@@ -3,18 +3,19 @@
   python scripts/official.py [CACHE_FOLDER]     Needs numpy and shapely. Run scripts/network.py first: a trail counts as missing
                                                 when the network in public/net has nothing beside it.
 
-Sources: BC recreation trails, Alberta provincial trails and Parks Canada trails, all under open government licences.
-Each feature: n name, s source, u use when the name says it, r reserved only, x seasons with limits,
+Sources: BC recreation trails, Alberta provincial trails and Parks Canada trails, and for BC provincial parks, which publish no trail
+lines of their own, the federal 1:50,000 topographic maps and BC historic trails. All under open government licences.
+Each feature: n name, s source, y year of the topographic map data, u use when the name says it, r reserved only, x seasons with limits,
 j positions along the line that cross a mapped road or trail (its ends always count). src/official.ts reads it.
 """
-import gzip, json, math, re, struct, sys, time, urllib.parse, urllib.request
+import gzip, io, json, math, re, struct, sys, time, urllib.parse, urllib.request, zipfile
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
 import shapely
 from shapely import STRtree
-from shapely.geometry import LineString, MultiLineString, Point
+from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.ops import linemerge
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +25,14 @@ SOURCES = {
     'pc': ('https://services2.arcgis.com/wCOMu5IS7YdSyPNx/arcgis/rest/services/vw_Trails_Sentiers_APCA_V2_FGP/FeatureServer/0', '1=1',
            'Name_Official_e,Label_e_5k_less,Restr_Win_Hiv_Interd,Restr_Spr_Prin_Interd,Restr_Sum_Ete_Interd,Restr_Aut_Interd', '-139.1,48.2,-109.9,60.1', 1100),
 }
+# only used in BC provincial parks, conservancies and protected areas, and up to 5 km outside where the same trail leads out to a road
+APPROACH = 5000
+CANVEC = 'https://ftp.maps.canada.ca/pub/nrcan_rncan/vector/canvec/shp/Transport/canvec_50K_BC_Transport_shp.zip'
+HISTORIC = ('https://maps.gov.bc.ca/arcgis/rest/services/whse/bcgw_pub_whse_human_cultural_economic/MapServer/60', '1=1', 'LEGAL_TRAIL_NAME,LOCAL_SECTION_NAME', None, 200)
+PARKS = 'https://maps-cartes.ec.gc.ca/arcgis/rest/services/CWS_SCF/CPCAD/MapServer/0'
+PARK_TYPES = "'A - Park','B - Park','C - Park','Recreation Area','Protected Area','Conservancy'"
+KEEP_OUT = r'(?i)white pelican|khutzeymateen|tzim-a-deen'   # closed to visitors for much of the year, or by permit only, to protect wildlife
+ORDER = ('pc', 'bc', 'ab', 'hi', 'nr')     # where two run together, the first is kept
 STEP, NEAR, FAR, SHORT = 10, 35, 60, 200   # metres: spacing of checks, beside a mapped way, clearly apart from it, shortest piece worth keeping
 MERGE, SNAP = 15, 25                       # metres: two official lines this close are one trail; ends this close to another trail meet it
 
@@ -55,6 +64,66 @@ def fetch(item):
     if len(out) < max(least, len(ids) * .98): raise RuntimeError(f'{s}: only {len(out)} of {len(ids)} came back')
     return s, out
 
+class Remote(io.RawIOBase):
+    """Reads parts of a file on a server, so a few MB of a large zip are enough."""
+    def __init__(self, url):
+        self.url, self.at = url, 0
+        with urllib.request.urlopen(urllib.request.Request(url, method='HEAD'), timeout=60) as r: self.size = int(r.headers['Content-Length'])
+    def readable(self): return True
+    def seekable(self): return True
+    def tell(self): return self.at
+    def seek(self, o, w=0): self.at = o + (0, self.at, self.size)[w]; return self.at
+    def readinto(self, b):
+        if self.at >= self.size: return 0
+        with urllib.request.urlopen(urllib.request.Request(self.url, headers={'Range': f'bytes={self.at}-{min(self.at + len(b), self.size) - 1}'}), timeout=60) as r: d = r.read(len(b))
+        b[:len(d)] = d; self.at += len(d); return len(d)
+def canvec():
+    """Trails on the federal topographic maps, as (year, line)."""
+    with zipfile.ZipFile(io.BufferedReader(Remote(CANVEC), 1 << 22)) as z: name = next(n for n in z.namelist() if n.endswith('/trail_1.shp')); shp, dbf = z.read(name), z.read(name[:-3] + 'dbf')
+    head, size = struct.unpack('<HH', dbf[8:12]); at, years, out = 1, None, []
+    for i in range(32, head - 1, 32):
+        if dbf[i:i + 11].split(b'\0')[0] == b'datemin': years = at, dbf[i + 16]
+        at += dbf[i + 16]
+    p = 100
+    while p < len(shp):
+        n, words = struct.unpack('>ii', shp[p:p + 8]); b = shp[p + 8:p + 8 + words * 2]; p += 8 + words * 2
+        if not struct.unpack('<i', b[:4])[0]: continue
+        parts, pts = struct.unpack('<ii', b[36:44]); cut = [*struct.unpack(f'<{parts}i', b[44:44 + 4 * parts]), pts]; xy = np.frombuffer(b, '<f8', 2 * pts, 44 + 4 * parts).reshape(-1, 2); r = head + size * (n - 1) + years[0]
+        out += [(int(dbf[r:r + 4]), LineString(fwd(xy[i:j]))) for i, j in zip(cut, cut[1:]) if j - i > 1]
+    if len(out) < 15000: raise RuntimeError(f'only {len(out)} topographic trails')
+    return out
+def parks():
+    """BC's parks, and the ones to leave out."""
+    q = {'where': f'LOC=2 AND TYPE_E IN ({PARK_TYPES}) AND OWNER_E=\'Government of British Columbia\''}; j = get(PARKS, {**q, 'returnIdsOnly': 'true'}); ids, key, out, shut = sorted(j['objectIds']), j['objectIdFieldName'], [], []
+    def page(i): part = ids[i:i + 100]; j = get(PARKS, {'where': f"({q['where']}) AND {key}>={part[0]} AND {key}<={part[-1]}", 'outFields': 'NAME_E', 'outSR': 4326, 'geometryPrecision': 5, 'maxAllowableOffset': .0002}); return j['features']
+    with ThreadPoolExecutor(6) as ex:
+        for f in (f for l in ex.map(page, range(0, len(ids), 100)) for f in l):
+            rings = [fwd(r) for r in f['geometry']['rings'] if len(r) > 3]; hole = [bool(shapely.is_ccw(shapely.linearrings(r))) for r in rings]; g = [shapely.union_all([shapely.make_valid(Polygon(r)) for r, h in zip(rings, hole) if h == k]) for k in (False, True)]
+            (shut if re.search(KEEP_OUT, f['attributes']['NAME_E'] or '') else out).append(g[0].difference(g[1]))
+    if len(out) < 900 or not shut: raise RuntimeError(f'only {len(out)} parks, {len(shut)} left out')
+    return out, shapely.union_all(shut)
+def in_parks():
+    """The older sources, cut to BC provincial parks. Same form as fetch."""
+    with ThreadPoolExecutor(3) as ex: topo, areas, old = ex.submit(canvec), ex.submit(parks), ex.submit(fetch, ('hi', HISTORIC)); topo, (areas, shut), old = topo.result(), areas.result(), old.result()[1]
+    lines = [('nr', {'y': y}, l) for y, l in topo] + [('hi', {'name': a.get('LEGAL_TRAIL_NAME') or a.get('LOCAL_SECTION_NAME')}, LineString(fwd(c))) for a, paths in old for c in paths if len(c) > 1]
+    # lines that share an end are one trail system: all of it counts when any of it is in a park
+    up, at = list(range(len(lines))), {}
+    def top(i):
+        while up[i] != i: up[i] = up[up[i]]; i = up[i]
+        return i
+    for i, (s, _, l) in enumerate(lines):
+        for q in (l.coords[0], l.coords[-1]): up[top(i)] = top(at.setdefault((s, round(q[0]), round(q[1])), i))
+    G, T, out = [l for *_, l in lines], STRtree(areas), {'hi': [], 'nr': []}; hits = defaultdict(list); [hits[int(i)].append(int(k)) for i, k in zip(*T.query(G, predicate='intersects'))]; inside = {top(i) for i in hits}
+    near = [i for i in range(len(lines)) if i not in hits and lines[i][0] == 'nr' and top(i) in inside]; near = {near[k] for k in T.query([G[i] for i in near], predicate='dwithin', distance=APPROACH)[0].tolist()}
+    for i, (s, a, l) in enumerate(lines):
+        if i not in hits and i not in near: continue
+        # historic trails run for hundreds of km, so only their stretches in parks count
+        x = l.intersection(shapely.union_all([areas[k] for k in hits[i]])) if s == 'hi' else l
+        x = x.difference(shut) if x.intersects(shut) else x; x = linemerge(x) if x.geom_type == 'MultiLineString' else x
+        paths = [np.round(inv(shapely.get_coordinates(g)), 6).tolist() for g in getattr(x, 'geoms', [x]) if g.geom_type == 'LineString' and g.length > 1]
+        if paths: out[s].append((a, paths))
+    return out
+
 def use(name):
     """What a trail is for, but only when its name says so."""
     n = name.lower()
@@ -73,7 +142,8 @@ def tidy(n):
     if len(n) > 4 and n == n.upper(): n = re.sub(r"[A-Z][A-Z']+", lambda m: m[0] if m[0] in ('ATV', 'OHV', 'ORV', 'KVR', 'TCT', 'XC', 'PLUZ', 'BC') else m[0].capitalize(), n)
     return re.sub(r'\bMc([a-z])', lambda m: 'Mc' + m[1].upper(), n)
 def props(s, a):
-    n = tidy({'bc': a.get('PROJECT_NAME'), 'ab': a.get('name'), 'pc': a.get('Name_Official_e') or a.get('Label_e_5k_less')}[s]); p = {'s': s}
+    n = tidy({'bc': a.get('PROJECT_NAME'), 'ab': a.get('name'), 'pc': a.get('Name_Official_e') or a.get('Label_e_5k_less'), 'hi': a.get('name'), 'nr': None}[s]); p = {'s': s}
+    if a.get('y'): p['y'] = a['y']
     if n: p['n'] = n
     if n and use(n): p['u'] = use(n)
     if s == 'bc' and 'reserve' in (a.get('PROJECT_TYPE') or '').lower(): p['r'] = 1
@@ -125,8 +195,9 @@ def distances(lines):
         for i, d in zip(order, ex.map(beside, [jobs[i] for i in order])): D[parts[i]] = d
     e = np.cumsum(n); return [(P[b - m:b], D[b - m:b]) for m, b in zip(n, e)]
 
-def runs(c, d):
-    """The stretches of one line with nothing mapped beside them, each reaching back to the mapped way it leaves, with the points where it crosses others."""
+def runs(c, d, old=False):
+    """The stretches of one line with nothing mapped beside them, each reaching back to the mapped way it leaves, with the points where it crosses others.
+    Lines from old maps can be well off, so one of those has to be clearly somewhere else."""
     along = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(c, axis=0).T))]); near = d <= NEAR; out = []; i = 0; n = len(d); spans = []
     while i < n:
         if near[i]: i += 1; continue
@@ -140,7 +211,8 @@ def runs(c, d):
     for a, b, cross in joined:
         lo, hi = max(0, a - 1), min(n - 1, b + 1); top = d[a:b + 1].max(); size = along[hi] - along[lo]
         # the same trail drawn a little differently leaves and comes back without ever getting far
-        if top <= FAR or size < SHORT or (top < 100 and near[lo] and near[hi]): continue
+        if top <= FAR or size < SHORT or (top < (250 if old else 100) and near[lo] and near[hi]): continue
+        if old and np.median(d[a:b + 1]) < 120: continue
         marks = [x + int(np.argmin(d[x:y + 1])) for x, y in cross]; out.append((c[lo:hi + 1], [c[m] for m in marks]))
     return out
 def slim(c, keep):
@@ -151,12 +223,12 @@ def slim(c, keep):
 
 def distinct(pieces):
     """Where two official lines run together, keeps one."""
-    pieces.sort(key=lambda p: (p[0]['s'] != 'pc', 'n' not in p[0], -p[1].length)); G = [p[1] for p in pieces]; T = STRtree(G); live = {}; out = []
+    rank = {'pc': 0, 'bc': 1, 'ab': 1, 'hi': 2, 'nr': 3}; pieces.sort(key=lambda p: (rank[p[0]['s']], 'n' not in p[0], -p[1].length)); G = [p[1] for p in pieces]; T = STRtree(G); live = {}; out = []
     for i, (p, g, marks) in enumerate(pieces):
-        close = [int(k) for k in T.query(g, predicate='dwithin', distance=MERGE) if k < i and k in live]; rest = g
+        wide = 60 if p['s'] == 'nr' else MERGE; close = [int(k) for k in T.query(g, predicate='dwithin', distance=wide) if k < i and k in live]; rest = g
         for k in close:
             for other in live[k]:
-                same = rest.intersection(other.buffer(MERGE)); same = [q for q in getattr(same, 'geoms', [same]) if q.length > 80]
+                same = rest.intersection(other.buffer(wide if p['s'] != pieces[k][0]['s'] else MERGE)); same = [q for q in getattr(same, 'geoms', [same]) if q.length > 80]
                 if same: rest = rest.difference(shapely.union_all([q.buffer(.01) for q in same]))
         if rest is not g: rest = linemerge(rest) if rest.geom_type == 'MultiLineString' else rest
         keep = [q for q in getattr(rest, 'geoms', [rest]) if q.geom_type == 'LineString' and q.length > (SHORT if rest is not g else 0)]
@@ -210,9 +282,11 @@ def main():
     else:
         with ThreadPoolExecutor(3) as ex: raw = dict(ex.map(fetch, SOURCES.items()))
         raw['date'] = time.strftime('%Y-%m-%d')
+    if 'nr' not in raw:
+        raw |= in_parks()
         if cache: cache.write_text(json.dumps(raw), encoding='utf8')
-    say('fetched', {s: len(raw[s]) for s in SOURCES}); P, L = [], []
-    for s in SOURCES:
+    say('fetched', {s: len(raw[s]) for s in ORDER}); P, L = [], []
+    for s in ORDER:
         for a, paths in raw[s]:
             p = props(s, a)
             if p: L += [LineString(fwd(c)) for c in paths if len(c) > 1]; P += [p] * sum(len(c) > 1 for c in paths)
@@ -224,7 +298,7 @@ def main():
             if g.length: P.append(json.loads(k)); L.append(g)
     say('lines', len(L), f'{sum(l.length for l in L) / 1000:.0f} km'); pieces = []
     for p, (c, d) in zip(P, distances(L)):
-        for q, marks in runs(c, d): m = {tuple(x) for x in marks}; pieces.append((p, LineString(slim(q, m)), m))
+        for q, marks in runs(c, d, p['s'] == 'nr'): m = {tuple(x) for x in marks}; pieces.append((p, LineString(slim(q, m)), m))
     say('missing pieces', len(pieces), f'{sum(p[1].length for p in pieces) / 1000:.0f} km')
     pieces = distinct(pieces); say('without repeats', len(pieces), f'{sum(LineString(p[1]).length for p in pieces) / 1000:.0f} km'); say('meeting points', connect(pieces))
     feats, km = [], Counter()

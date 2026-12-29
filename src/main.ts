@@ -10,7 +10,9 @@ import { PROFILES, profileById, type Options } from './routing/profiles';
 import type { RoutePoint, RouteResult } from './routing/router';
 import { call } from './rpc';
 import { expired, inSeason, loadSalt, loadAbFish, loadFresh, loadSeasons, muNumber, rangeText, saltView, seasonsFor, type SaltLine, type Season, type SeasonFile } from './seasons';
+import { newer, whatsNew } from './changelog';
 import { aboutCard, feedbackDialog } from './feedback';
+import { VERSION } from './project';
 import { freshUrl, type FreshRegion, type FreshRow, type SaltArea, type SaltLimit } from './salt';
 import { freshKey, freshToday, PARKS, PARKS_CHECKED, watersNear, type AbFish, type AbWater, type FreshWater, type ParkRules } from './fresh';
 import { dfoArea } from './zones';
@@ -78,11 +80,14 @@ const view = await kvGet('view', { center: [-123.02, 49.98] as LngLat, zoom: 9.5
 const app = document.getElementById('app')!, mapEl = h('div', { id: 'map', role: 'application', 'aria-label': 'Map' }), panel = h('section', { class: 'panel', 'aria-live': 'off' }), hud = h('div', { class: 'hud', hidden: true });
 const searchIn = h('input', { type: 'search', placeholder: 'Search places, trails or coordinates', 'aria-label': 'Search', enterkeyhint: 'search' }) as HTMLInputElement, searchOut = h('div', { class: 'results', hidden: true });
 const net = h('span', { class: 'net' });
+/** The version, always in view. A dot on it means the app was updated since the list was last opened. */
+let seen = await kvGet('seenVersion', ''); const verB = h('button', { type: 'button', class: 'ver', onclick: () => { whatsNew(seen); seen = VERSION; kvSet('seenVersion', seen); drawVer(false); } }, `v${VERSION}`);
+const drawVer = (dot: boolean) => { verB.classList.toggle('dot', dot); verB.setAttribute('aria-label', `Version ${VERSION}. ${dot ? 'Updated: see what is new' : "What's new"}`); }; drawVer(false);
 const TABS: [Tab, string, string][] = [['plan', 'Plan', 'plan'], ['layers', 'Layers', 'layers'], ['rules', 'Rules', 'rules'], ['offline', 'Offline', 'offline'], ['saved', 'Saved', 'saved']];
 const nav = h('nav', { 'aria-label': 'Main' }, TABS.map(([id, name, ic]) => h('button', { type: 'button', 'data-tab': id, onclick: () => { if (S.big) { S.big = false; drawHud(); } const here = S.tab === id && S.open; if (here && !phone()) S.open = false; else openTab(id, here && S.size !== 'peek' ? 'peek' : 'half'); if (id === 'rules' && !here) checkRules(); render(); } }, icon(ic), name)));
 const locateB = iconBtn('Show my location', 'locate', () => locate(), { class: 'fab' }), recB = iconBtn('Record a track', 'rec', () => toggleRec(), { class: 'fab rec' }), rulerB = iconBtn('Measure distance and area', 'ruler', () => setTool(S.tool?.kind === 'measure' ? null : { kind: 'measure', pts: [] }), { class: 'fab' });
 const toolBar = h('div', { class: 'hud tool', hidden: true, role: 'region', 'aria-label': 'Map tool' });
-app.append(mapEl, h('header', { class: 'search' }, icon('search'), searchIn, net, searchOut), panel, nav, h('div', { class: 'fabs' }, locateB, recB, rulerB), hud, toolBar);
+app.append(mapEl, h('header', { class: 'search' }, icon('search'), searchIn, net, verB, searchOut), panel, nav, h('div', { class: 'fabs' }, locateB, recB, rulerB), hud, toolBar);
 const map = createMap(mapEl, view);
 (window as any).__map = map;
 const drawn = h('div', { class: 'cross', hidden: true }, h('span', null, 'Area to save')); mapEl.append(drawn);
@@ -1038,7 +1043,8 @@ function welcome() {
   };
   d.addEventListener('close', () => { d.remove(); kvSet('welcomed', true); }); document.body.append(d); d.showModal(); one();
 }
-if (!(await kvGet('welcomed', false))) { if (S.regions.length || S.saved.length || S.plan.points.length || (await kvGet('view', null))) await kvSet('welcomed', true); else welcome(); }
+if (!(await kvGet('welcomed', false))) { if (S.regions.length || S.saved.length || S.plan.points.length || (await kvGet('view', null))) await kvSet('welcomed', true); else { seen = VERSION; await kvSet('seenVersion', seen); welcome(); } }
+if (newer(VERSION, seen)) { drawVer(true); toast(`Updated to version ${VERSION}. Tap the version number to see what's new.`); }
 // ---------- Android app ----------
 if (native) {
   const open = () => { const t = native!.incoming(); if (t) importFiles([new File([t], 'That file')]); };
